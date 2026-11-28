@@ -2361,7 +2361,7 @@ class NLUEngine:
 
         # If query is an academic or technical question, deliver comprehensive offline answer
         if cls.is_academic_or_conceptual_query(q_lower):
-            return MockAcademicEngine.answer_query(query, language=effective_lang)
+            return MockAcademicEngine.answer_query(query, language=language)
 
         # If the student asked a general procedure question
         if any(w in q_lower for w in ["how", "what", "can i", "why", "where", "should", "guide", "advice", "help"]):
