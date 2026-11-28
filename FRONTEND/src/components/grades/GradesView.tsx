@@ -1,23 +1,42 @@
 import React, { useEffect, useState } from "react";
-import { GraduationCap, TrendingUp, BookOpen, AlertCircle } from "lucide-react";
+import { GraduationCap, TrendingUp, BookOpen, AlertCircle, Loader2 } from "lucide-react";
 import { getAcademicRecords } from "@/actions/academic";
 import { useStudent } from "@/context/StudentContext";
-import { CURRENT_STUDENT } from "@/data/student";
 
 export const GradesView = () => {
   const { studentData } = useStudent();
-  const student = studentData?.profile || CURRENT_STUDENT;
+  const studentId = studentData?.profile?.id;
   const [records, setRecords] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!studentId) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
     const fetchRecords = async () => {
-      const res = await getAcademicRecords(student.id);
-      if (res.success) {
-        setRecords((res.data as any[]) || []);
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await getAcademicRecords(studentId);
+        if (!cancelled) {
+          if (res.success) {
+            setRecords((res.data as any[]) || []);
+          } else {
+            setError("Unable to load academic records right now.");
+          }
+        }
+      } catch {
+        if (!cancelled) setError("Unable to reach academic records service.");
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     };
     fetchRecords();
-  }, [student.id]);
+    return () => { cancelled = true; };
+  }, [studentId]);
 
   const latestCgpa = records.length > 0 ? records[records.length - 1].cgpa : 0.0;
   const totalCredits = records.length > 0 ? records[records.length - 1].credits_completed : 0;
@@ -67,37 +86,51 @@ export const GradesView = () => {
         </div>
       </div>
 
+      {error && (
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
       <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
         <div className="border-b border-border bg-muted/30 px-6 py-4">
           <h3 className="font-semibold text-foreground">Semester Breakdown</h3>
         </div>
-        <div className="p-0">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-muted/50 text-muted-foreground">
-              <tr>
-                <th className="px-6 py-3 font-medium">Semester</th>
-                <th className="px-6 py-3 font-medium">Credits Earned</th>
-                <th className="px-6 py-3 font-medium">CGPA</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {records.length > 0 ? (
-                records.map((r, i) => (
-                  <tr key={r.id} className="hover:bg-muted/30 transition-colors">
-                    <td className="px-6 py-4 font-medium">Semester {r.semester}</td>
-                    <td className="px-6 py-4">{r.credits_completed}</td>
-                    <td className="px-6 py-4 font-semibold">{r.cgpa.toFixed(2)}</td>
-                  </tr>
-                ))
-              ) : (
+        <div className="p-0 overflow-x-auto">
+          {loading ? (
+            <div className="flex items-center justify-center py-10 text-muted-foreground gap-2 text-sm">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Loading semester grades…</span>
+            </div>
+          ) : (
+            <table className="w-full min-w-[420px] text-left text-sm">
+              <thead className="bg-muted/50 text-muted-foreground">
                 <tr>
-                  <td colSpan={3} className="px-6 py-8 text-center text-muted-foreground">
-                    No academic records found.
-                  </td>
+                  <th className="px-6 py-3 font-medium">Semester</th>
+                  <th className="px-6 py-3 font-medium">Credits Earned</th>
+                  <th className="px-6 py-3 font-medium">CGPA</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {records.length > 0 ? (
+                  records.map((r) => (
+                    <tr key={r.id ?? r.semester} className="hover:bg-muted/30 transition-colors">
+                      <td className="px-6 py-4 font-medium">Semester {r.semester}</td>
+                      <td className="px-6 py-4">{r.credits_completed}</td>
+                      <td className="px-6 py-4 font-semibold">{Number(r.cgpa || 0).toFixed(2)}</td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={3} className="px-6 py-8 text-center text-muted-foreground">
+                      No academic records found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
     </div>

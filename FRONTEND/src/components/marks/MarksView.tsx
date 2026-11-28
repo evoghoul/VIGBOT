@@ -167,8 +167,8 @@ export const MarksView: React.FC<MarksViewProps> = ({ onAskHelpdesk }) => {
             <div className="border-b border-border bg-muted/30 px-6 py-4">
               <h3 className="font-semibold text-foreground">Semester Breakdown</h3>
             </div>
-            <div className="p-0">
-              <table className="w-full text-left text-sm">
+            <div className="p-0 overflow-x-auto">
+              <table className="w-full min-w-[420px] text-left text-sm">
                 <thead className="bg-muted/50 text-muted-foreground">
                   <tr>
                     <th className="px-6 py-3 font-medium">Semester</th>

@@ -1,15 +1,17 @@
 import { getBackendUrl } from "@/lib/backend-url";
 import React, { useEffect, useState } from "react";
-import { Store, Tag, Plus, IndianRupee } from "lucide-react";
+import { Store, Tag, Plus, IndianRupee, Loader2, AlertCircle } from "lucide-react";
 import { getMarketplaceListings, createMarketplaceListing } from "@/actions/marketplace";
 import { useStudent } from "@/context/StudentContext";
-import { CURRENT_STUDENT } from "@/data/student";
 import { apiClient } from "@/lib/api-client";
 
 export const MarketplaceView = () => {
   const { studentData } = useStudent();
-  const student = studentData?.profile || CURRENT_STUDENT;
+  const student = studentData?.profile;
   const [listings, setListings] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [contactedId, setContactedId] = useState<number | string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newCategory, setNewCategory] = useState("Books");
@@ -20,10 +22,12 @@ export const MarketplaceView = () => {
   }, []);
 
   const fetchListings = async () => {
+    setLoading(true);
+    setError(null);
     let loaded = false;
     try {
       const res = await getMarketplaceListings();
-      if (res?.success && Array.isArray(res?.data) && res.data.length > 0) {
+      if (res?.success && Array.isArray(res?.data)) {
         setListings(res.data as any[]);
         loaded = true;
       }
@@ -37,7 +41,7 @@ export const MarketplaceView = () => {
         const res = await fetch(`${backendUrl}/community/marketplace`);
         if (res.ok) {
           const json = await res.json();
-          if (json?.success && Array.isArray(json?.data) && json.data.length > 0) {
+          if (json?.success && Array.isArray(json?.data)) {
             setListings(json.data);
             loaded = true;
           }
@@ -46,12 +50,16 @@ export const MarketplaceView = () => {
         console.warn("Direct fetch error:", e);
       }
     }
+    if (!loaded) {
+      setError("Unable to load marketplace listings right now.");
+    }
+    setLoading(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
-    const studentId = student?.id || "251FA04E13";
+    if (!newTitle.trim() || !student?.id) return;
+    const studentId = student.id;
     let created = false;
     try {
       const res = await createMarketplaceListing(studentId, newTitle, newCategory, newPrice);
@@ -109,8 +117,20 @@ export const MarketplaceView = () => {
         </button>
       </div>
 
+      {error && (
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {listings.length > 0 ? (
+        {loading ? (
+          <div className="col-span-full flex items-center justify-center py-12 text-muted-foreground gap-2 text-sm">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>Loading marketplace listings…</span>
+          </div>
+        ) : listings.length > 0 ? (
           listings.map((l) => (
             <div key={l.id} className="rounded-xl border border-border bg-card overflow-hidden shadow-sm hover:shadow-md transition-shadow group flex flex-col">
               <div className="h-32 bg-slate-100 flex items-center justify-center border-b border-border text-slate-300 group-hover:bg-slate-200 transition-colors">
@@ -131,8 +151,12 @@ export const MarketplaceView = () => {
                   <span className="font-bold flex items-center text-lg">
                     {l.price > 0 ? <><IndianRupee className="h-4 w-4" />{l.price}</> : <span className="text-emerald-600 text-sm">FREE / SPLIT</span>}
                   </span>
-                  <button className="text-sm font-medium text-blue-600 hover:text-blue-800">
-                    Contact
+                  <button
+                    type="button"
+                    onClick={() => setContactedId(l.id)}
+                    className="text-sm font-medium text-blue-600 hover:text-blue-800 cursor-pointer"
+                  >
+                    {contactedId === l.id ? "Interest Sent" : "Contact"}
                   </button>
                 </div>
               </div>

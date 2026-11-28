@@ -2108,6 +2108,7 @@ function CognitiveRemediationTab() {
     active_rules: 0,
     policy_protected: 0,
     inactive_rules: 0,
+    pending_approval: 0,
     pending_nodal_input: 0,
     raw_feedback_count: 0
   });
@@ -2131,7 +2132,7 @@ function CognitiveRemediationTab() {
   });
 
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'ALL' | 'ACTIVE' | 'PENDING_NODAL_INPUT' | 'POLICY_PROTECTED' | 'INACTIVE'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'ACTIVE' | 'PENDING_APPROVAL' | 'PENDING_NODAL_INPUT' | 'POLICY_PROTECTED' | 'INACTIVE'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Nodal Officer Official Data Input State
@@ -2265,6 +2266,7 @@ function CognitiveRemediationTab() {
 
   const filteredRemediations = remediations.filter(rem => {
     if (filter === 'ACTIVE' && rem.status !== 'ACTIVE') return false;
+    if (filter === 'PENDING_APPROVAL' && rem.status !== 'PENDING_APPROVAL') return false;
     if (filter === 'POLICY_PROTECTED' && rem.status !== 'POLICY_PROTECTED') return false;
     if (filter === 'INACTIVE' && rem.status !== 'INACTIVE') return false;
     if (filter === 'PENDING_NODAL_INPUT' && !(rem.status === 'PENDING_NODAL_INPUT' || rem.data_missing_in_db)) return false;
@@ -2606,6 +2608,19 @@ function CognitiveRemediationTab() {
           >
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
             Needs Official Data ({summary.pending_nodal_input || 0})
+          </button>
+
+          <button
+            onClick={() => setFilter('PENDING_APPROVAL')}
+            className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              filter === 'PENDING_APPROVAL'
+                ? 'bg-indigo-600 text-white shadow-xs border border-indigo-600'
+                : (summary.pending_approval || 0) > 0
+                  ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200'
+            }`}
+          >
+            Pending Approval ({summary.pending_approval || 0})
           </button>
 
           <button

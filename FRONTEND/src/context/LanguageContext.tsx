@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useContext, useEffect, useState } from "react";
 import { Language, TranslationDictionary, TRANSLATIONS, tDynamic as tDynamicHelper } from "@/data/translations";
 
 interface LanguageContextType {
@@ -11,23 +11,34 @@ interface LanguageContextType {
 }
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
+const RTL_LANGUAGES = new Set<string>(["ur", "ks", "sd"]);
+
+function syncDocumentLanguage(lang: Language) {
+  if (typeof document === "undefined") return;
+  document.documentElement.lang = lang;
+  document.documentElement.dir = RTL_LANGUAGES.has(lang) ? "rtl" : "ltr";
+}
 
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [language, setLanguageState] = useState<Language>(() => {
-    if (typeof window !== "undefined") {
-      const savedLang = (localStorage.getItem("vigbot_lang") || localStorage.getItem("agent65_lang")) as Language;
-      if (savedLang && savedLang in TRANSLATIONS) {
-        return savedLang;
-      }
+  // Deterministic SSR/client initial value avoids React hydration mismatch when localStorage differs
+  const [language, setLanguageState] = useState<Language>("en");
+
+  useEffect(() => {
+    const savedLang = (localStorage.getItem("vigbot_lang") || localStorage.getItem("agent65_lang")) as Language;
+    if (savedLang && savedLang in TRANSLATIONS) {
+      setLanguageState(savedLang);
+      syncDocumentLanguage(savedLang);
+    } else {
+      syncDocumentLanguage("en");
     }
-    return "en";
-  });
+  }, []);
 
   const setLanguage = (lang: Language) => {
     setLanguageState(lang);
     if (typeof window !== "undefined") {
       localStorage.setItem("vigbot_lang", lang);
     }
+    syncDocumentLanguage(lang);
   };
 
   const t = TRANSLATIONS[language] || TRANSLATIONS.en;

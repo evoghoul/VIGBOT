@@ -220,6 +220,24 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 8: Frontend UX, Accessibility, Hydration & Mobile Responsiveness
+
+### Fixes Applied
+1. **Hydration Mismatch & RTL/Multilingual Support (`LanguageContext.tsx`, `globals.css`)**:
+   - Fixed SSR/client hydration mismatch in `LanguageProvider` where initializing `useState` from `localStorage` diverged from server-rendered `"en"` HTML; now initializes deterministically to `"en"` and syncs saved preference in `useEffect`.
+   - Synced `document.documentElement.lang` and `document.documentElement.dir` (`rtl` for Urdu `ur`, Kashmiri `ks`, Sindhi `sd`; `ltr` otherwise) across the 22+1 language dropdown.
+   - Added multi-script Noto fallback fonts (`Noto Sans Devanagari`, `Telugu`, `Tamil`, `Kannada`, `Malayalam`, `Bengali`, `Gujarati`, `Gurmukhi`, `Oriya`, `Arabic`) in `globals.css` so all 23 supported languages render without missing glyphs.
+2. **Accessibility (`layout.tsx`)**:
+   - Removed `maximumScale: 1` and `userScalable: false` from Next.js `viewport` metadata so users can pinch-to-zoom (WCAG 1.4.4).
+3. **Loading, Empty, Error States, Dead Buttons & Mobile Tables**:
+   - Wrapped tables in `overflow-x-auto` (`min-w-[420px]`) in `GradesView.tsx` and `MarksView.tsx` to prevent mobile horizontal overflow.
+   - Added explicit loading indicators, error alerts, empty states, and authenticated student scoping (removing static `CURRENT_STUDENT.id` defaults) in `GradesView.tsx`, `AlumniView.tsx`, `WellnessView.tsx`, `GamificationView.tsx`, and `MarketplaceView.tsx`, and wired interactive stateful confirmation on `AlumniView` `"Request Chat"` & `MarketplaceView` `"Contact"` buttons.
+   - Added `PENDING_APPROVAL` filter pill and summary counter to `/admin` Cognitive Remediation tab so Nodal Officers can approve pending production rules.
+4. **Sidebar Route Coverage Audit**:
+   - Verified all 23 `Sidebar.tsx` tab IDs plus `/`, `/admin`, `/admin/login`, `gamification`, `wellness`, and `profile` map cleanly to rendered views in `page.tsx`.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.
