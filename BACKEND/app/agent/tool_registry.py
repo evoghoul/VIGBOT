@@ -29,10 +29,18 @@ class ToolResult(TypedDict, total=False):
     missing_notice: Optional[str]
 
 class CampusGraphService:
-    """Directed graph model of VFSTR campus for turn-by-turn pathfinding."""
+    """Campus spatial graph (18 canonical nodes + 18 bidirectional edges) for Dijkstra turn-by-turn pathfinding."""
 
     _nodes: Optional[Dict[str, Dict[str, Any]]] = None
     _adj: Optional[Dict[str, List[Tuple[str, float, str, str]]]] = None
+    # Maps legacy unlinked seed IDs to their connected canonical graph nodes without altering existing routes
+    _LEGACY_NODE_REDIRECTS: Dict[str, str] = {
+        "LOC_MAIN": "N_BLOCK",
+        "LOC_LAB_1": "N_BLOCK",
+        "LOC_LIB": "NTR_LIBRARY",
+        "LOC_CAFE": "MHP_CANTEEN",
+        "LOC_HOSTEL_A": "VIGNAN_VIHAR",
+    }
 
     @classmethod
     def _load_graph(cls):
@@ -82,12 +90,16 @@ class CampusGraphService:
         if not q:
             return None
 
-        # 1. Direct Node ID match (e.g. N_BLOCK, CHEST_SUPERMARKET, NTR_LIBRARY)
+        # 1. Direct Node ID match (redirecting unlinked legacy seed IDs to canonical graph nodes)
         q_raw = query.strip()
         q_upper = q_raw.upper()
+        if q_upper in cls._LEGACY_NODE_REDIRECTS:
+            return cls._LEGACY_NODE_REDIRECTS[q_upper]
         if q_upper in cls._nodes:
             return q_upper
         q_under = q_raw.replace("-", "_").replace(" ", "_").upper()
+        if q_under in cls._LEGACY_NODE_REDIRECTS:
+            return cls._LEGACY_NODE_REDIRECTS[q_under]
         if q_under in cls._nodes:
             return q_under
 
@@ -199,6 +211,8 @@ class CampusGraphService:
     @classmethod
     def find_shortest_path(cls, start_node: str, end_node: str) -> Optional[Dict[str, Any]]:
         cls._load_graph()
+        start_node = cls._LEGACY_NODE_REDIRECTS.get(start_node, start_node)
+        end_node = cls._LEGACY_NODE_REDIRECTS.get(end_node, end_node)
         if start_node not in cls._nodes or end_node not in cls._nodes:
             return None
 
@@ -208,6 +222,7 @@ class CampusGraphService:
                 "start": dest["name"],
                 "destination": dest["name"],
                 "total_distance_meters": 0.0,
+                "step_count": 0,
                 "steps": [f"You are already at {dest['name']}."],
                 "destination_details": dest
             }
@@ -998,10 +1013,14 @@ class ToolRegistry:
                 f"located along Path Alpha immediately adjacent to MHP Canteen on the right, with N-Block situated just beside it ({tot_dist} meters from {route['start']})."
             )
         else:
-            direct_answer = (
-                f"To reach {dest_name} from {route['start']}, proceed {tot_dist} meters via {route['step_count']} navigation steps: "
-                f"{steps[0]}."
-            )
+            step_count = route.get("step_count", len(steps))
+            if step_count == 0 or start_id == dest_id:
+                direct_answer = f"{dest_name} is the starting campus landmark ({route['start']}). {dest_desc}"
+            else:
+                direct_answer = (
+                    f"To reach {dest_name} from {route['start']}, proceed {tot_dist} meters via {step_count} navigation steps: "
+                    f"{steps[0]}."
+                )
 
         return {
             "available": True,

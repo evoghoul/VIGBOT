@@ -160,6 +160,27 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 5: Intent Classifier, Tools & Campus Navigation
+
+### 1. Intent Classifier Audit (Sequestered `sridhar` Split)
+- **Train/Test Leakage Check:** `1,314` human/agent training rows (`agent`, `aman`, `pragna`, `sirisha`, excluding `sridhar`) vs `340` sequestered test rows (`sridhar`): **0 exact overlapping normalized texts** (`exact_overlap=0`). Synthetic capability benchmark leakage previously audited separately in `BACKEND/artifacts/benchmark_leakage_audit.md`.
+- **Class Balance (Training Authors Only):** Smallest classes: `transport` (50), `hostel` (52), `events` (54), `greeting_smalltalk` (59); largest classes: `services` (125), `distress_support` (105). (With public CLINC/MASSIVE augmentation reported in `intent_train_metadata.json`, `out_of_scope` = 518, `greeting_smalltalk` = 259, total = 1,964 training rows).
+- **Sequestered Test Performance (`intent_model.joblib`, n=340):**
+  - **Overall:** Accuracy **`0.8647`**, Macro-F1 **`0.8618`**
+  - **Configured Thresholds (`BACKEND/artifacts/intent_config.json`):** `general_threshold=0.20` (`328/340 = 96.5%` coverage, selective accuracy **`0.8811`**), `distress_threshold=0.10`, `out_of_scope_threshold=0.50`.
+  - **Strongest Intents:** `clubs` (`F1=1.000`), `transport` (`F1=0.974`), `circulars` (`F1=0.952`), `attendance` (`F1=0.947`), `timetable` (`F1=0.927`).
+  - **Weakest Intents & Top Confusions:** `policy_bylaws` (`P=0.667, R=0.667`), `services` (`P=0.571, R=0.800`), `exams` (`P=0.867, R=0.650`), `out_of_scope` (`F1=0.774`). Top confusion pairs: `marks -> services` (3), `services -> library` (2), `policy_bylaws -> services` (2), `exams -> policy_bylaws` (2).
+- **Container & Version Determinism:** `intent_train_metadata.json` records `scikit_learn_version="1.9.1"`, matching `BACKEND/requirements.txt` (`scikit-learn==1.9.1`) and runtime (`sklearn 1.9.1`, `joblib 1.6.0`). `BACKEND/Dockerfile` (`WORKDIR /app`, `COPY . .`) bundles `artifacts/intent_model.joblib` and `intent_config.json` at the exact paths loaded by `IntentClassifierService`.
+
+### 2. Campus Navigation Graph Reachability & Bug Fix (`tool_registry.py`)
+- **Root Cause Found:** `campus_locations` holds **23 rows**: 18 connected spatial nodes (`NODE_0_MAIN_GATE` to `SECOND_GATE`) linked by **18 bidirectional edges** (`is_bidirectional=1`, yielding 36 adjacency links), plus **5 unlinked legacy seed rows** (`LOC_MAIN`, `LOC_LIB`, `LOC_HOSTEL_A`, `LOC_LAB_1`, `LOC_CAFE`). Moreover, calling `ToolRegistry.get_campus_location_and_navigation("NODE_0_MAIN_GATE")` raised `KeyError: 'step_count'` because `find_shortest_path` omitted `"step_count"` on `start_node == end_node`.
+- **Fixes Applied (`BACKEND/app/agent/tool_registry.py`):**
+  - Mapped the 5 legacy `LOC_*` IDs to their canonical graph nodes via `_LEGACY_NODE_REDIRECTS` (`LOC_MAIN -> N_BLOCK`, `LOC_LAB_1 -> N_BLOCK`, `LOC_LIB -> NTR_LIBRARY`, `LOC_CAFE -> MHP_CANTEEN`, `LOC_HOSTEL_A -> VIGNAN_VIHAR`) in `resolve_node_id` and `find_shortest_path`, preserving all existing canonical routes (`N_BLOCK = 240.0m`, `6` steps) and DB rows.
+  - Fixed `KeyError: 'step_count'` on `start_node == end_node` (`NODE_0_MAIN_GATE` self-route now returns cleanly with `0.0m` / `step_count=0`).
+- **Hardcoded Institutional Facts:** Conflicting ID replacement fees (`₹100` vs `Rs. 150` vs `₹200`) and counseling locations (`Room 102` vs `Health Block Room 104` vs `Room C-402`) are preserved untouched for live compatibility and collected in `HUMAN_TODO.md` for human verification before normalizing into config/DB.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.
