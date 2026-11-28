@@ -1,0 +1,83 @@
+# VIGBOT Engineering & Security Hardening Report
+
+**Repository:** `c:\StudentHelpdesk`  
+**Branch:** `fix/vigbot-hardening` (branched cleanly from `dc36012`, `main` untouched)  
+**Target Environment:** Next.js 16 Frontend (Vercel) + FastAPI Backend (Docker / Render) + Neon Postgres (`DATABASE_URL` / `DATABASE_URL_UNPOOLED`)
+
+---
+
+## Assumptions (Empty "Known Problems" Discovery Summary)
+
+Because the initial task template's Known Problems list was empty, Phase 0 conducted a full static, dependency, DB, ML, and runtime audit and surfaced the following live bugs, security exposures, and slow/flaky behaviors addressed in Phases 1–9:
+1. Running `pytest` from repo root without a path fails collection due to `pytest.ini` `testpaths = BACKEND/tests tests` colliding on duplicate basename `test_feedback_remediation.py`.
+2. Running tests without isolating `DATABASE_URL` routes test queries to remote Neon Postgres (~383s vs ~3.4s locally), risking live DB side effects (`test_community_neon_sharing.py`).
+3. Critical authentication, RLAC, IDOR, admin auth, secret leak (git commit `09754f96`), XSS (`markdown-text.tsx` `javascript:` URI), and client-side student-DB bundle (`students-db.ts`, 2.49 MB) exposures.
+4. Learned remediation rules go straight to `ACTIVE` without admin approval/scoping/expiry and trust unverified client `messages` payloads.
+5. `intent_config.json` is flagged `PRELIMINARY` with `0.8933` distress recall (<99% target) and misses multilingual/typos/negations; 5 legacy `LOC_*` campus nodes are orphaned (`18/23` connected from Main Gate); minor routing bug where hostel mess queries mentioning `"Vignan Vihar"` route to `MAP` before `HOSTEL`.
+6. Encoding corruption (`?` replacing `–`/`→`/`₹`) in `vigbot.db` rows, hardcoded fee/location contradiction (`services_tool.py` Rs. 150 Admin Block vs `vigbot.db` ₹100 H-Block), and broken `BACKEND/docker-compose.yml` (`POSTGRES_DB=vigbot` vs `DATABASE_URL=.../student_helpdesk`).
+
+---
+
+## Phase 0: Architecture Map, Ponytail Audit & Baseline
+
+### 1. Backend Architecture (`BACKEND/`)
+- **Entry Point:** `BACKEND/app/main.py` — FastAPI app, startup lifespan (`init_postgres_schema()`, `_init_pg_pool()`, `warm_cache()`), health endpoints (`/`, `/health`, `/api/v1/health`), student endpoints (`/api/v1/me`, `/api/v1/student/dashboard`, `/api/v1/student/faculty`, unauthenticated `/api/v1/students`, `/api/v1/faculty`), CORS middleware, Swagger/OpenAPI docs (`/docs`, `/redoc`, `/api/v1/openapi.json`).
+- **Routers (`BACKEND/app/api/`):**
+  - `routes_auth.py`: `/api/v1/auth/login`, `/api/v1/auth/me`
+  - `routes_conversations.py`: `/api/v1/conversations` (CRUD, `POST /{id}/messages`, `POST /{id}/messages/{msg_id}/feedback`)
+  - `routes_services.py`: `/api/v1/service-requests`
+  - `routes_analytics.py`: `/api/v1/analytics/daily`
+  - `routes_community.py`: `/api/v1/community/{alumni,bookings,broadcasts,events,events/register,facilities,hostel,library,locations,lost-and-found,lost-and-found/{id}/claim,marketplace,polls,transport,wellness}`
+  - `routes_admin.py`: `/api/v1/admin/{login,overview,service-requests/{id},tickets/{type}/{id},remediations,remediations/{id}/status,remediations/{id}/provide-data,gemini/status,gemini/config,gemini/ping}`
+- **Database & Models:** `app/database.py` (`DataRepository`, `DatabaseSession`, `PooledConnectionProxy`, psycopg pool + SQLite fallback to `database/vigbot.db` with **53 tables**, **385** students), `app/db_init.py` (DDL + seeders), `app/models/schemas.py` (Pydantic DTOs).
+- **AI / NLU Pipeline (`BACKEND/app/agent/` & `BACKEND/app/tools/`):**
+  1. `VIGBOTOrchestrator` (`orchestrator.py`)
+  2. Learned query remediation lookup & feedback audit (`feedback_remediator.py`)
+  3. Safety & Privacy guardrails: Distress detection (`distress_tool.py`, before ML/LLM) and Cross-Student / Injection RLAC (`nlu_engine.py`)
+  4. Intent classifier (`intent_classifier.py`): `BACKEND/artifacts/intent_model.joblib` (`scikit-learn==1.9.1`, TF-IDF + LogisticRegression) & `intent_config.json`
+  5. Universal NLU & Capability Registry (`universal_nlu.py`, `capability_registry.py` — 28 capabilities) + Rule Router (`nlu_engine.py`, 3,050 lines)
+  6. Tool Registry (`tool_registry.py` — 23 tools + `CampusGraphService` Dijkstra shortest path across 23 `campus_locations` / 18 `campus_navigation_edges`)
+  7. Grounding Guard (`grounding_guard.py`) + Cloud Fallback (`llm_client.py` Gemini/Groq + offline academic fallback).
+
+### 2. Frontend Architecture (`FRONTEND/`)
+- **Framework:** Next.js `16.3.4` (App Router, Turbopack), React `19.2.8`.
+- **Routes:** `/` (`src/app/page.tsx` — Landing -> Login -> Unified Student Dashboard), `/admin` (`src/app/admin/page.tsx` — 2,919 lines), `/admin/login` (`src/app/admin/login/page.tsx`), `/robots.txt`, `/sitemap.xml`.
+- **28 Capabilities / Tabs / Panels:** 23 Sidebar tabs (`Sidebar.tsx`) + `gamification`, `wellness` tabs in `page.tsx`, `StudentProfileDrawer` (`profile`), `grievance` (inside `ClubsView` -> `AncSection`), `/admin` console; plus global `NotificationsDrawer`, `SecurityDrawer`, `CommandBarModal`, `DistressSupportOverlay`.
+- **Localization:** `FRONTEND/src/data/translations.ts` defines all **23** languages (English + 22 Eighth-Schedule Indian languages: `en`, `te`, `hi`, `ta`, `kn`, `ml`, `mr`, `bn`, `gu`, `pa`, `or`, `as`, `ur`, `sa`, `ne`, `kok`, `ks`, `sd`, `doi`, `mai`, `mni`, `sat`, `brx`).
+- **State & Data:** `StudentContext.tsx`, `AgentChatContext.tsx`, `LanguageContext.tsx`, `lib/api-client.ts`, 20 server action modules in `src/actions/*.ts`, `lib/db-provider.ts` (`better-sqlite3`).
+
+### 3. Baseline Test & Audit Snapshot (Unmodified `dc36012`)
+| Check | Command | Baseline Result |
+|---|---|---|
+| Backend existing suite | `BACKEND\.venv\Scripts\pytest.exe BACKEND/tests -q --tb=short` | **130 passed, 3 skipped** (missing live LLM API key), **1 deselected** (`@pytest.mark.live`) in 383.33s |
+| Root tests suite | `BACKEND\.venv\Scripts\pytest.exe tests -q --tb=short` | **14 passed** in 17.83s |
+| Baseline characterization suite | `BACKEND\.venv\Scripts\pytest.exe BACKEND/tests/test_characterization_baseline.py -v` | **8 passed** in 3.39s |
+| Frontend TypeScript | `npx tsc --noEmit` (in `FRONTEND`) | **0 errors** (exit 0) |
+| Frontend ESLint | `npm run lint` (in `FRONTEND`) | **0 errors** (exit 0) |
+| Frontend Production Build | `npm run build` (in `FRONTEND`) | **Succeeded** (`/`, `/admin`, `/admin/login`, `/robots.txt`, `/sitemap.xml`) |
+| `pip-audit` | `pip_audit -r BACKEND/requirements.txt --format json` | **3 vulns across 2 packages:** `python-jose==3.5.0` (`CVE-2026-85394`, no upstream fix), `ecdsa==0.19.2` (`CVE-2024-23342`) |
+| `npm audit` | `npm audit --json` (in `FRONTEND`) | **25 advisories:** 2 critical (`next 16.0.0-16.4.4`, `proxy-addr`), 9 high, 14 moderate |
+
+### 4. Ponytail Audit (`/ponytail-audit` Equivalent) Findings
+- **Large Monoliths:** `FRONTEND/src/data/students-db.ts` (77,663 lines / 2.49 MB bundled client-side), `translations.ts` (9,755 lines), `BACKEND/app/agent/nlu_engine.py` (3,050 lines), `FRONTEND/src/app/admin/page.tsx` (2,919 lines).
+- **Dead / Legacy / Unused Code:**
+  - `FRONTEND/src/lib/verify-engine.ts` (0 references)
+  - `FRONTEND/src/actions/calendar.ts` (0 references)
+  - `BACKEND/app/research/qa_generator.py` (0 runtime callers)
+  - `BACKEND/app/agent/__pycache__/local_llm.cpython-312.pyc` (orphaned bytecode for removed module)
+  - `scripts/legacy_patches/*.py` (8 one-off historical patch scripts)
+- **Duplicated Logic / Bugs:**
+  - `nlu_engine.py:72` repeats 11 CS keywords 9 times verbatim inside `academic_terms`.
+  - `database.py:277-278` sets `db_vigbot` and `db_fallback` to the exact same path twice.
+  - Root `pytest.ini` (`testpaths = BACKEND/tests tests`) collides on duplicate `test_feedback_remediation.py`.
+  - `BACKEND/docker-compose.yml` creates `POSTGRES_DB=vigbot` but points `DATABASE_URL` to `.../student_helpdesk`.
+- **Hardcoded Facts & Secret Scan:**
+  - Git commit `09754f96` (`archive/neon_and_skill_configs/root.env.local`) leaked Neon Postgres credentials in Git history (recorded in `HUMAN_TODO.md`).
+  - Classifier artifact `BACKEND/artifacts/intent_config.json` marks `status: "PRELIMINARY"`, `distress_safety.recall: 0.8933`.
+  - Campus graph: **18/23** `campus_locations` reachable from `NODE_0_MAIN_GATE` via **18 bidirectional** edges; **5 legacy duplicate nodes** (`LOC_MAIN`, `LOC_LIB`, `LOC_HOSTEL_A`, `LOC_LAB_1`, `LOC_CAFE`) have zero edges.
+
+---
+
+## Rollback Notes
+- Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
+- Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.
