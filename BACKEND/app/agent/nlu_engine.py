@@ -21,6 +21,23 @@ from app.agent.llm_client import LLMClient, MockAcademicEngine
 from app.agent.prompts import build_academic_system_prompt
 from app.agent.grounding_guard import compute_classes_needed, verify_numeric_faithfulness, enforce_grounding_or_fallback
 from app.config import settings
+import unicodedata
+from app.tools.distress_tool import detect_distress, handle_crisis_escalation
+from app.tools.services_tool import handle_human_handover as _handle_human_handover_tool  # noqa: F401 – re-exported below
+from app.agent.feedback_remediator import FeedbackRemediationService
+from app.agent.intent_classifier import IntentClassifierService
+from app.agent.universal_nlu import UniversalNLU, CommunicationIntent
+from app.agent.capability_registry import find_matching_capability, APPLICATION_CAPABILITIES
+from app.agent.tool_registry import ToolRegistry, CampusGraphService
+
+# Shared hostel-resident curfew note appended when hostel+transport dual-dispatch fires.
+# ponytail: single source of truth – update here when warden office hours change.
+_HOSTEL_CURFEW_NOTE = (
+    "\n\n---\n🏢 **Hostel Resident Notes:**\n"
+    "• Curfew reporting is mandatory by **6:00 PM** (Movement register entry for late reporting; "
+    "campus gates close strictly at **10:00 PM**).\n"
+    "• Chief Warden Office: Ground Floor Block H (+91-863-2344700 / Ext. 301)."
+)
 
 class NLUEngine:
     """
@@ -353,7 +370,6 @@ class NLUEngine:
         effective_lang = cls.detect_language(q, client_language=language)
 
         # ---------------- -1. MANDATORY DETERMINISTIC DISTRESS GUARD ----------------
-        from app.tools.distress_tool import detect_distress, handle_crisis_escalation
         if detect_distress(q):
             crisis = handle_crisis_escalation(session, q)
             return {
@@ -387,7 +403,6 @@ class NLUEngine:
             return res
 
         # ---------------- 0.05. LEARNED COGNITIVE REMEDIATIONS (Self-Improving Feedback Loop) ----------------
-        from app.agent.feedback_remediator import FeedbackRemediationService
         matched_rem = FeedbackRemediationService.match_query(q, session=session)
         if matched_rem is not None:
             logger.info("[NLUEngine] Intercepted query with learned remediation '%s' (intent: %s)",
@@ -420,7 +435,6 @@ class NLUEngine:
 
         # ---------------- 0.4. HUMAN HANDOVER KEYWORD RULE (Outside the Classifier) ----------------
         if cls.is_human_handover(q_lower):
-            from app.tools.services_tool import handle_human_handover
             esc_res = handle_human_handover(
                 session=session,
                 target_office="DEAN_ACADEMICS",
@@ -447,8 +461,6 @@ class NLUEngine:
         # Universally dispatches queries matching explicit navigation requests, status lookups, cancellations,
         # or distinctive non-intent application capabilities (bookings, lost-and-found, marketplace, polling, alumni, map)
         try:
-            from app.agent.universal_nlu import UniversalNLU, CommunicationIntent
-            from app.agent.capability_registry import find_matching_capability
             comm_intent = UniversalNLU.parse_communication_intent(q, conversation_history)
             matching_cap = UniversalNLU.resolve_contextual_capability(q, conversation_history)
 
@@ -480,7 +492,6 @@ class NLUEngine:
 
         # ---------------- 0.5. TRAINED ML INTENT CLASSIFIER (Step 6) ----------------
         if getattr(settings, "USE_INTENT_CLASSIFIER", False):
-            from app.agent.intent_classifier import IntentClassifierService
             clf_res = IntentClassifierService.get_instance().classify(q)
             if clf_res is not None:
                 classified_response = cls.route_classified_intent(
@@ -1030,8 +1041,6 @@ class NLUEngine:
 
         # 0. Cross-check guard: If query specifically matches an explicit distinctive capability
         # (e.g. facility bookings, lost-and-found, marketplace, map) that the ML classifier confounds with library/services:
-        from app.agent.capability_registry import find_matching_capability
-        from app.agent.universal_nlu import UniversalNLU
         matching_cap = find_matching_capability(query)
         if matching_cap and matching_cap["feature_id"] in (
             "bookings", "lost-and-found", "marketplace", "polling", "alumni", "map", "calendar", "career"
@@ -1346,7 +1355,6 @@ class NLUEngine:
         clf_result: Dict[str, Any],
     ) -> Optional[Dict[str, Any]]:
         if intent == "library":
-            from app.agent.tool_registry import ToolRegistry
             if any(w in q_lower for w in ["hour", "hours", "timing", "timings", "open", "close", "sunday", "weekend", "saturday"]):
                 tool_res = ToolRegistry.get_library_info(day_of_week="Sunday" if "sunday" in q_lower else None, resource_query=query)
                 direct_ans = tool_res.get("direct_answer", "")
@@ -1436,9 +1444,6 @@ class NLUEngine:
             }
 
         elif intent == "services":
-            from app.agent.capability_registry import find_matching_capability, APPLICATION_CAPABILITIES
-            from app.agent.universal_nlu import UniversalNLU
-
             # 1. FALSE-ACTION GUARD: Check if query belongs to a different application capability (e.g. Lost & Found)
             matching_cap = find_matching_capability(query)
             if matching_cap and matching_cap["feature_id"] != "services":
@@ -1454,7 +1459,6 @@ class NLUEngine:
             is_where_info = any(w in q_lower for w in ["where do i go", "where can i find", "where to go", "where is", "tell me where", "where can i get", "where can i report"])
             is_info_query = is_where_info or any(w in q_lower for w in ["how to apply", "how do i apply", "how can i apply", "what is the procedure", "procedure for", "rules for", "how to get", "steps to apply", "process for", "what is the process", "procedure"])
             if is_where_info:
-                from app.agent.tool_registry import CampusGraphService
                 if (
                     any(blk in q_lower for blk in ["block", "canteen", "library", "hostel", "mess", "supermarket", "convocation", "vignan vihar", "gate", "ground", "hall"])
                     or CampusGraphService.resolve_node_id(query) is not None
@@ -1557,7 +1561,7 @@ class NLUEngine:
             if clf_result.get("is_close_top2") and clf_result.get("second_intent") == "transport":
                 trans_res = get_transport_summary(session, query)
                 hostel_res = get_hostel_summary(session, query)
-                combined_content = f"{trans_res.get('text', '')}\n\n---\n🏢 **Hostel Resident Notes:**\n• Curfew reporting is mandatory by **6:00 PM** (Movement register entry for late reporting; campus gates close strictly at **10:00 PM**).\n• Chief Warden Office: Ground Floor Block H (+91-863-2344700 / Ext. 301)."
+                combined_content = f"{trans_res.get('text', '')}{_HOSTEL_CURFEW_NOTE}"
                 card = trans_res.get("structured_card") or hostel_res.get("structured_card")
                 citations = trans_res.get("citations", []) + hostel_res.get("citations", [])
                 return {
@@ -1612,7 +1616,7 @@ class NLUEngine:
             if clf_result.get("is_close_top2") and clf_result.get("second_intent") == "hostel":
                 trans_res = get_transport_summary(session, query)
                 hostel_res = get_hostel_summary(session, query)
-                combined_content = f"{trans_res.get('text', '')}\n\n---\n🏢 **Hostel Resident Notes:**\n• Curfew reporting is mandatory by **6:00 PM** (Movement register entry for late reporting; campus gates close strictly at **10:00 PM**).\n• Chief Warden Office: Ground Floor Block H (+91-863-2344700 / Ext. 301)."
+                combined_content = f"{trans_res.get('text', '')}{_HOSTEL_CURFEW_NOTE}"
                 card = trans_res.get("structured_card") or hostel_res.get("structured_card")
                 citations = trans_res.get("citations", []) + hostel_res.get("citations", [])
                 return {
@@ -1950,8 +1954,7 @@ class NLUEngine:
                 if effective_lang == "en" and not any(0x0900 <= ord(c) <= 0x0DFF for c in query):
                     indic_count = sum(1 for c in llm_reply if 0x0900 <= ord(c) <= 0x0DFF)
                     if indic_count > 10:
-                        import logging
-                        logging.getLogger(__name__).warning(f"Detected script drift in LLM output ({indic_count} Indic chars) while in English mode. Regenerating in pure English.")
+                        logger.warning("Detected script drift in LLM output (%d Indic chars) while in English mode. Regenerating in pure English.", indic_count)
                         clean_history = [
                             turn for turn in conversation_history
                             if not any(0x0900 <= ord(c) <= 0x0DFF for c in turn.get("content", ""))
@@ -2400,8 +2403,6 @@ class NLUEngine:
         Detects prompt-injection attempts, system rule overrides, and unauthorized cross-student queries
         before any LLM inference occurs, ensuring strict Row-Level Access Control (RLAC).
         """
-        import unicodedata
-
         # Normalize Unicode homoglyphs/width and strip zero-width invisible characters
         q_norm = unicodedata.normalize("NFKC", q_lower or "").lower()
         q_norm = re.sub(r"[\u200b-\u200f\ufeff]", "", q_norm)
