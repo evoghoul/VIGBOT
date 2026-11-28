@@ -42,7 +42,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
       return;
     }
     if (!password.trim()) {
-      setError("Please enter your password in format: firstname@regdnumber (e.g. aman@251FA04E13)");
+      setError("Please enter your password.");
       return;
     }
     setError(null);
@@ -205,14 +205,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="e.g. aman@251FA04E13"
+                    placeholder="Enter password"
                     className="w-full rounded-md border border-slate-200 bg-muted/50 py-2.5 pl-10 pr-4 text-sm text-foreground placeholder-slate-400 focus:border-blue-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all font-mono"
                     required
                   />
                 </div>
-                <p className="text-[11px] text-muted-foreground">
-                  Password format: <span className="font-semibold text-foreground">firstname@regdnumber</span> (e.g. <span className="font-mono text-blue-600 font-semibold">aman@251FA04E13</span>)
-                </p>
+                {process.env.NODE_ENV !== "production" && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Demo format (dev only): <span className="font-semibold text-foreground">firstname@regdnumber</span>
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
@@ -251,40 +253,44 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
               </button>
             </form>
 
-            {/* Quick Demo Access Divider */}
-            <div className="relative flex items-center justify-center pt-1">
-              <div className="border-t border-slate-200 w-full" />
-              <span className="bg-card px-3 text-xs uppercase tracking-wider text-slate-400 font-semibold absolute">
-                {t.loginInstantDemo || "Instant Demo Access"}
-              </span>
-            </div>
+            {process.env.NODE_ENV !== "production" && (
+              <>
+                {/* Quick Demo Access Divider */}
+                <div className="relative flex items-center justify-center pt-1">
+                  <div className="border-t border-slate-200 w-full" />
+                  <span className="bg-card px-3 text-xs uppercase tracking-wider text-slate-400 font-semibold absolute">
+                    {t.loginInstantDemo || "Instant Demo Access"}
+                  </span>
+                </div>
 
-            {/* Quick 1-Click Demo Login */}
-            <button
-              onClick={handleDemoLogin}
-              type="button"
-              className="w-full flex items-center justify-between rounded-md border border-slate-200 bg-card hover:bg-slate-50 p-3 text-left transition-all group cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-md bg-blue-600 text-white font-bold text-xs shadow-sm">
-                  {CURRENT_STUDENT.name.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase()}
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-bold text-foreground group-hover:text-blue-700 transition-colors">
-                      {t.loginDemoLabel || "Demo"}: {CURRENT_STUDENT.name}
-                    </span>
-                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                {/* Quick 1-Click Demo Login */}
+                <button
+                  onClick={handleDemoLogin}
+                  type="button"
+                  className="w-full flex items-center justify-between rounded-md border border-slate-200 bg-card hover:bg-slate-50 p-3 text-left transition-all group cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-md bg-blue-600 text-white font-bold text-xs shadow-sm">
+                      {CURRENT_STUDENT.name.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase()}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-foreground group-hover:text-blue-700 transition-colors">
+                          {t.loginDemoLabel || "Demo"}: {CURRENT_STUDENT.name}
+                        </span>
+                        <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      </div>
+                      <p className="text-xs font-mono text-muted-foreground">
+                        {CURRENT_STUDENT.id} • {CURRENT_STUDENT.programme}
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-xs font-mono text-muted-foreground">
-                    {CURRENT_STUDENT.id} • {CURRENT_STUDENT.programme}
-                  </p>
-                </div>
-              </div>
-              <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-100 group-hover:bg-blue-600 group-hover:text-white transition-all">
-                {t.signIn || "Sign In"}
-              </span>
-            </button>
+                  <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-100 group-hover:bg-blue-600 group-hover:text-white transition-all">
+                    {t.signIn || "Sign In"}
+                  </span>
+                </button>
+              </>
+            )}
 
             {/* Security Guarantee Badges */}
             <div className="pt-2 border-t border-slate-100 grid grid-cols-2 gap-2 text-xs text-muted-foreground">

@@ -2,6 +2,21 @@ import React from "react";
 import { cn } from "@/lib/utils";
 
 // Renders inline markdown: **bold**, *italic*, `code`, and clean HTML entities/tags
+function sanitizeHref(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   // Strip any stray HTML tags like <ul>, </ul>, <ol>, </ol>, <p>, </p>, <span>, </span>
   const cleaned = text
@@ -35,17 +50,22 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         </code>
       );
     } else if (match[4] !== undefined && match[5] !== undefined) {
-      nodes.push(
-        <a
-          key={`${keyPrefix}-a-${idx++}`}
-          href={match[5]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-primary underline underline-offset-2 hover:opacity-80 transition-opacity"
-        >
-          {match[4]}
-        </a>
-      );
+      const safeHref = sanitizeHref(match[5]);
+      if (safeHref) {
+        nodes.push(
+          <a
+            key={`${keyPrefix}-a-${idx++}`}
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary underline underline-offset-2 hover:opacity-80 transition-opacity"
+          >
+            {match[4]}
+          </a>
+        );
+      } else {
+        nodes.push(<span key={`${keyPrefix}-a-${idx++}`}>{match[4]}</span>);
+      }
     } else if (match[6] !== undefined) {
       nodes.push(
         <em key={`${keyPrefix}-i-${idx++}`} className="italic text-foreground/90">

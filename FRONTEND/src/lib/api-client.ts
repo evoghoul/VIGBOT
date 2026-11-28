@@ -4,6 +4,7 @@
  */
 
 import { getBackendUrl } from "./backend-url";
+import { setStudentSessionCookie, clearSessionCookies } from "@/actions/auth-cookie";
 
 const ACTIVE_BACKEND_BASE_URL = "/api/v1";
 // Bypass Vercel's 10s Serverless timeout by calling Render directly from the client.
@@ -11,6 +12,7 @@ const BACKEND_BASE_URL = getBackendUrl();
 
 export interface BackendTokenResponse {
   access_token: string;
+  refresh_token?: string;
   token_type: string;
   expires_in: number;
   student_id: string;
@@ -80,11 +82,15 @@ class VigbotApiClient {
     }
   }
 
-  setToken(token: string) {
+  setToken(token: string, refreshToken?: string) {
     this.token = token;
     if (typeof window !== "undefined") {
       localStorage.setItem("vigbot_token", token);
+      if (refreshToken) {
+        localStorage.setItem("vigbot_refresh_token", refreshToken);
+      }
     }
+    setStudentSessionCookie(token).catch(() => {});
   }
 
   getToken(): string | null {
@@ -94,58 +100,96 @@ class VigbotApiClient {
     return this.token;
   }
 
-  async login(username: string = "251FA04E13", password: string = "aman@251FA04E13"): Promise<BackendTokenResponse | null> {
+  async login(username: string, password: string): Promise<BackendTokenResponse | null> {
     try {
       const resp = await fetch(`${BACKEND_BASE_URL}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(4000),
       });
       if (!resp.ok) {
         const errJson = await resp.json().catch(() => null);
-        const detail = errJson?.detail || "Invalid credentials. Password format must be firstname@regdnumber.";
+        const detail = errJson?.detail || "Invalid credentials.";
         throw new Error(detail);
       }
       const data: BackendTokenResponse = await resp.json();
-      this.setToken(data.access_token);
+      this.setToken(data.access_token, data.refresh_token);
       // Reset active conversation ID so the new student gets their own conversation
       this.activeConversationId = null;
       if (typeof window !== "undefined") {
-        localStorage.removeItem("vigbot_conv_id"); localStorage.removeItem("agent65_conv_id");
+        localStorage.removeItem("vigbot_conv_id");
+        localStorage.removeItem("agent65_conv_id");
         localStorage.setItem("vigbot_active_student", data.roll_no || username.toUpperCase().trim());
       }
       return data;
     } catch (e: unknown) {
+      if (e instanceof Error && e.message && !e.message.includes("fetch") && !e.message.includes("timeout")) {
+        throw e;
+      }
       console.warn("Backend unavailable during login, falling back to local mode:", e);
       return null;
     }
   }
 
-  logout() {
-    this.token = null;
-    this.activeConversationId = null;
-    if (typeof window !== "undefined") {
-      localStorage.removeItem("vigbot_token"); localStorage.removeItem("agent65_token");
-      localStorage.removeItem("vigbot_conv_id"); localStorage.removeItem("agent65_conv_id");
-      localStorage.removeItem("vigbot_active_student"); localStorage.removeItem("agent65_active_student");
+  async refreshAccessToken(): Promise<string | null> {
+    if (typeof window === "undefined") return null;
+    const refreshToken = localStorage.getItem("vigbot_refresh_token");
+    if (!refreshToken) return null;
+    try {
+      const resp = await fetch(`${BACKEND_BASE_URL}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!resp.ok) {
+        this.clearLocalSession();
+        return null;
+      }
+      const data: BackendTokenResponse = await resp.json();
+      this.setToken(data.access_token, data.refresh_token);
+      return data.access_token;
+    } catch {
+      return null;
     }
   }
 
-  async ensureAuthenticated(): Promise<string | null> {
-    let token = this.getToken();
-    if (!token) {
-      const savedRoll = typeof window !== "undefined" ? (localStorage.getItem("vigbot_active_student") || localStorage.getItem("agent65_active_student")) : null;
-      if (savedRoll) {
-        // Use correct password format for the demo
-        const defaultPwd = "aman@" + savedRoll;
-        const loginData = await this.login(savedRoll, defaultPwd);
-        if (loginData) {
-          token = loginData.access_token;
-        }
-      }
+  private clearLocalSession() {
+    this.token = null;
+    this.activeConversationId = null;
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("vigbot_token");
+      localStorage.removeItem("agent65_token");
+      localStorage.removeItem("vigbot_refresh_token");
+      localStorage.removeItem("vigbot_conv_id");
+      localStorage.removeItem("agent65_conv_id");
+      localStorage.removeItem("vigbot_active_student");
+      localStorage.removeItem("agent65_active_student");
     }
-    return token;
+  }
+
+  logout() {
+    const token = this.getToken();
+    const refreshToken = typeof window !== "undefined" ? localStorage.getItem("vigbot_refresh_token") : null;
+    if (token || refreshToken) {
+      fetch(`${BACKEND_BASE_URL}/auth/logout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: refreshToken ? JSON.stringify({ refresh_token: refreshToken }) : undefined,
+      }).catch(() => {});
+    }
+    this.clearLocalSession();
+    clearSessionCookies().catch(() => {});
+  }
+
+  async ensureAuthenticated(): Promise<string | null> {
+    const token = this.getToken();
+    if (token) return token;
+    return await this.refreshAccessToken();
   }
 
   async getProfile(): Promise<ProfileResponse | null> {
@@ -160,8 +204,7 @@ class VigbotApiClient {
       });
       if (resp.status === 401) {
         this.token = null;
-        if (typeof window !== "undefined") localStorage.removeItem("vigbot_token"); localStorage.removeItem("agent65_token");
-        token = await this.ensureAuthenticated();
+        token = await this.refreshAccessToken();
         if (token) {
           resp = await fetch(`${BACKEND_BASE_URL}/me`, {
             headers: {
@@ -190,8 +233,7 @@ class VigbotApiClient {
       });
       if (resp.status === 401) {
         this.token = null;
-        if (typeof window !== "undefined") localStorage.removeItem("vigbot_token"); localStorage.removeItem("agent65_token");
-        token = await this.ensureAuthenticated();
+        token = await this.refreshAccessToken();
         if (token) {
           resp = await fetch(`${BACKEND_BASE_URL}/student/dashboard`, {
             headers: {
@@ -253,15 +295,7 @@ class VigbotApiClient {
     let convId = await this.getOrCreateConversation();
 
     if (!token || convId === "local-conversation-session") {
-      const savedRoll = typeof window !== "undefined" ? (localStorage.getItem("vigbot_active_student") || localStorage.getItem("agent65_active_student")) : null;
-      if (savedRoll) {
-        const defaultPwd = "aman@" + savedRoll;
-        token = await this.login(savedRoll, defaultPwd).then((t) => t?.access_token || null);
-        convId = await this.getOrCreateConversation(true);
-      }
-      if (!token || convId === "local-conversation-session") {
-        return null;
-      }
+      return null;
     }
 
     try {
@@ -277,17 +311,20 @@ class VigbotApiClient {
         }
       );
 
-      // Self-healing: if session or conversation expired/reset on backend (404/401)
+      // Self-healing: if conversation expired/reset on backend (404) or access token expired (401 -> refresh)
       if (resp.status === 404 || resp.status === 401) {
-        console.info("[VIGBOT] Stale conversation or token detected, auto-healing with fresh session...");
+        console.info("[VIGBOT] Stale conversation or expired access token, attempting refresh...");
         this.activeConversationId = null;
-        if (resp.status === 401) this.token = null;
         if (typeof window !== "undefined") {
-          localStorage.removeItem("vigbot_conv_id"); localStorage.removeItem("agent65_conv_id");
-          if (resp.status === 401) localStorage.removeItem("vigbot_token"); localStorage.removeItem("agent65_token");
+          localStorage.removeItem("vigbot_conv_id");
+          localStorage.removeItem("agent65_conv_id");
         }
-        token = await this.ensureAuthenticated();
+        if (resp.status === 401) {
+          token = await this.refreshAccessToken();
+          if (!token) return null;
+        }
         convId = await this.getOrCreateConversation(true);
+        if (convId === "local-conversation-session") return null;
 
         resp = await fetch(
           `${BACKEND_BASE_URL}/conversations/${convId}/messages`,
@@ -328,8 +365,7 @@ class VigbotApiClient {
       });
       if (resp.status === 401) {
         this.token = null;
-        if (typeof window !== "undefined") localStorage.removeItem("vigbot_token"); localStorage.removeItem("agent65_token");
-        token = await this.ensureAuthenticated();
+        token = await this.refreshAccessToken();
         if (token) {
           resp = await fetch(`${BACKEND_BASE_URL}/service-requests`, {
             method: "POST",

@@ -4,6 +4,7 @@ import { getDb } from "../lib/db-provider";
 import { revalidatePath } from "next/cache";
 
 import { getBackendUrl } from "../lib/backend-url";
+import { STUDENT_COOKIE, getBearerHeaders } from "../lib/server-auth";
 const BACKEND_BASE_URL = getBackendUrl();
 
 export interface Facility {
@@ -93,9 +94,10 @@ export async function createBooking(data: {
   purpose: string;
 }): Promise<{ success: boolean; message: string }> {
   try {
+    const authHeaders = await getBearerHeaders(STUDENT_COOKIE);
     const res = await fetch(`${BACKEND_BASE_URL}/community/bookings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify(data)
     });
     if (res.ok) {

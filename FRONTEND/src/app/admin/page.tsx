@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   fetchAllTickets,
+  adminLogout,
   updateTicketStatus,
   deleteTicket,
   fetchCognitiveRemediations,
@@ -226,20 +227,36 @@ export default function AdminDashboard() {
   }, []);
 
   useEffect(() => {
-    // Check auth
+    // Check auth cleanly
     const session = localStorage.getItem('adminSession');
     if (!session) {
       router.replace('/admin/login');
       return;
     }
-    setAdminUser(JSON.parse(session));
-    loadData();
+    try {
+      const parsed = JSON.parse(session);
+      if (!parsed || (!parsed.username && !parsed.name)) {
+        localStorage.removeItem('adminSession');
+        router.replace('/admin/login');
+        return;
+      }
+      setAdminUser(parsed);
+      loadData();
+    } catch {
+      localStorage.removeItem('adminSession');
+      router.replace('/admin/login');
+    }
   }, [router]);
 
   const loadData = async () => {
     setLoading(true);
     try {
       const data = await fetchAllTickets();
+      if ((data as any)?.unauthorized) {
+        localStorage.removeItem('adminSession');
+        router.replace('/admin/login');
+        return;
+      }
       if (data && data.success) {
         setServiceRequests(data.serviceRequests || []);
         setHostelRequests(data.hostelRequests || []);
@@ -262,8 +279,9 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     localStorage.removeItem('adminSession');
+    await adminLogout().catch(() => {});
     router.replace('/admin/login');
   };
 

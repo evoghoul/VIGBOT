@@ -3,6 +3,7 @@
 import { getDb } from "../lib/db-provider";
 
 import { getBackendUrl } from "../lib/backend-url";
+import { STUDENT_COOKIE, getBearerHeaders } from "../lib/server-auth";
 const BACKEND_BASE_URL = getBackendUrl();
 
 export async function getMarketplaceListings() {
@@ -35,10 +36,12 @@ export async function getMarketplaceListings() {
 
 export async function createMarketplaceListing(studentId: string, title: string, category: string, price: number) {
   try {
+    const authHeaders = await getBearerHeaders(STUDENT_COOKIE);
     const res = await fetch(`${BACKEND_BASE_URL}/community/marketplace`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        ...authHeaders
       },
       body: JSON.stringify({
         student_id: studentId,

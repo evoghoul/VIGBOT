@@ -241,20 +241,22 @@ export default function AdminLogin() {
               </div>
             </div>
 
-            {/* Quick Demo Credentials Assistant */}
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
-              <div className="space-y-0.5">
-                <span className="text-[11px] text-slate-600 font-medium">Testing Command Center?</span>
-                <div className="text-[10px] font-mono text-slate-500">ID: admin • Key: admin123</div>
+            {/* Quick Demo Credentials Assistant (development only) */}
+            {process.env.NODE_ENV !== "production" && (
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
+                <div className="space-y-0.5">
+                  <span className="text-[11px] text-slate-600 font-medium">Testing Command Center?</span>
+                  <div className="text-[10px] font-mono text-slate-500">Demo mode enabled in development</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={fillDemoCredentials}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors cursor-pointer"
+                >
+                  Auto-fill Demo
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={fillDemoCredentials}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors cursor-pointer"
-              >
-                Auto-fill Demo
-              </button>
-            </div>
+            )}
 
             {/* Secure Login Button matching Landing Page */}
             <button

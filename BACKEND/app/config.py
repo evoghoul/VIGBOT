@@ -19,8 +19,8 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     AUTH_MAX_FAILED_ATTEMPTS: int = int(os.getenv("AUTH_MAX_FAILED_ATTEMPTS", "5"))
     AUTH_LOCKOUT_SECONDS: int = int(os.getenv("AUTH_LOCKOUT_SECONDS", "300"))
-    CHAT_RATE_LIMIT_PER_MIN: int = int(os.getenv("CHAT_RATE_LIMIT_PER_MIN", "60"))
-    AUTH_RATE_LIMIT_PER_MIN: int = int(os.getenv("AUTH_RATE_LIMIT_PER_MIN", "20"))
+    CHAT_RATE_LIMIT_PER_MIN: int = int(os.getenv("CHAT_RATE_LIMIT_PER_MIN", "120"))
+    AUTH_RATE_LIMIT_PER_MIN: int = int(os.getenv("AUTH_RATE_LIMIT_PER_MIN", "60"))
     MAX_REQUEST_BODY_BYTES: int = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))
     MAX_CHAT_BODY_BYTES: int = int(os.getenv("MAX_CHAT_BODY_BYTES", "65536"))
     ADMIN_USERNAME: str = os.getenv("ADMIN_USERNAME", "admin")

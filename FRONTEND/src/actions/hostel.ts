@@ -3,12 +3,15 @@
 import { getDb } from "../lib/db-provider";
 
 import { getBackendUrl } from "../lib/backend-url";
+import { STUDENT_COOKIE, getBearerHeaders } from "../lib/server-auth";
 const BACKEND_BASE_URL = getBackendUrl();
 
 export async function getHostelRequests(studentId: string) {
   try {
-    const res = await fetch(`${BACKEND_BASE_URL}/community/hostel?student_id=${studentId}`, {
+    const authHeaders = await getBearerHeaders(STUDENT_COOKIE);
+    const res = await fetch(`${BACKEND_BASE_URL}/community/hostel?student_id=${encodeURIComponent(studentId)}`, {
       cache: 'no-store',
+      headers: authHeaders,
       signal: AbortSignal.timeout(2000),
     });
     if (res.ok) {
@@ -35,9 +38,10 @@ export async function getHostelRequests(studentId: string) {
 
 export async function createHostelRequest(studentId: string, type: string, details: string) {
   try {
+    const authHeaders = await getBearerHeaders(STUDENT_COOKIE);
     const res = await fetch(`${BACKEND_BASE_URL}/community/hostel`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({ student_id: studentId, type, details })
     });
     if (res.ok) {

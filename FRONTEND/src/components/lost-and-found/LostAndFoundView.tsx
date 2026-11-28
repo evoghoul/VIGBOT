@@ -7,6 +7,7 @@ import React, { useState, useEffect } from "react";
 import { Search, MapPin, Tag, Plus, CheckCircle2, User, Loader2, AlertTriangle, AlertCircle } from "lucide-react";
 import { fetchLostAndFoundItems, claimLostAndFoundItem, reportLostAndFoundItem } from "@/actions/lostAndFound";
 import { useStudent } from "@/context/StudentContext";
+import { apiClient } from "@/lib/api-client";
 import { ReportItemModal } from "./ReportItemModal";
 import { formatDistanceToNow } from "date-fns";
 
@@ -83,9 +84,13 @@ export const LostAndFoundView = () => {
     if (!claimed) {
       try {
         const backendUrl = getBackendUrl();
+        const token = apiClient.getToken();
         const res = await fetch(`${backendUrl}/community/lost-and-found/${id}/claim`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
           body: JSON.stringify({ student_id: studentId })
         });
         if (res.ok) {
@@ -119,9 +124,13 @@ export const LostAndFoundView = () => {
     if (!reported) {
       try {
         const backendUrl = getBackendUrl();
+        const token = apiClient.getToken();
         const res = await fetch(`${backendUrl}/community/lost-and-found`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
           body: JSON.stringify({
             student_id: studentId,
             type: data.type,

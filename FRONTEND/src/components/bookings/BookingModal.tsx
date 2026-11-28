@@ -6,6 +6,8 @@ import { getBackendUrl } from "@/lib/backend-url";
 import { useState, useEffect } from "react";
 import { X, Calendar as CalendarIcon, Clock, AlertCircle } from "lucide-react";
 import { Facility, Booking, getBookingsForFacility, createBooking } from "@/actions/bookings";
+import { useStudent } from "@/context/StudentContext";
+import { apiClient } from "@/lib/api-client";
 
 interface BookingModalProps {
   facility: Facility;
@@ -18,6 +20,8 @@ const TIME_SLOTS = [
 ];
 
 export function BookingModal({ facility, isOpen, onClose }: BookingModalProps) {
+  const { studentData } = useStudent();
+  const activeStudentId = studentData?.profile?.id || "";
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [purpose, setPurpose] = useState<string>("");
@@ -62,7 +66,7 @@ export function BookingModal({ facility, isOpen, onClose }: BookingModalProps) {
     try {
       res = await createBooking({
         facility_id: facility.id,
-        student_id: "251FA04E13",
+        student_id: activeStudentId,
         date: selectedDate,
         start_time: selectedTime,
         end_time: endTime,
@@ -75,12 +79,16 @@ export function BookingModal({ facility, isOpen, onClose }: BookingModalProps) {
     if (!res?.success) {
       try {
         const backendUrl = getBackendUrl();
+        const token = apiClient.getToken();
         const postRes = await fetch(`${backendUrl}/community/bookings`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
           body: JSON.stringify({
             facility_id: facility.id,
-            student_id: "251FA04E13",
+            student_id: activeStudentId,
             date: selectedDate,
             start_time: selectedTime,
             end_time: endTime,

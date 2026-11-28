@@ -1,76 +1,128 @@
 "use server";
 
+import { cookies } from "next/headers";
 import { getDb } from "../lib/db-provider";
-import { mockGrievances, mockClubApps, mockBookings, mockLostAndFound } from '../data/adminMockData';
-
+import { mockGrievances, mockClubApps, mockBookings, mockLostAndFound } from "../data/adminMockData";
 import { getBackendUrl } from "../lib/backend-url";
+import { ADMIN_COOKIE, getBearerHeaders, getCookieToken } from "../lib/server-auth";
+
 const BACKEND_BASE_URL = getBackendUrl();
+
+async function requireAdminAuthHeaders(): Promise<{ ok: true; headers: Record<string, string> } | { ok: false }> {
+  const token = await getCookieToken(ADMIN_COOKIE);
+  if (!token) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+  };
+}
 
 export async function adminLogin(username: string, passwordHash: string) {
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password: passwordHash }),
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(4000),
     });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) {
-        return { success: true, admin: data.admin, token: data.token };
-      }
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success && data?.token) {
+      const store = await cookies();
+      store.set(ADMIN_COOKIE, data.token, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: 60 * 60 * 8,
+      });
+      return { success: true, admin: data.admin };
+    }
+    if (res.status === 401 || res.status === 429) {
+      return { success: false, error: data?.detail || "Invalid administrative credentials." };
     }
   } catch (backendError) {
     console.warn("Backend admin login failed, attempting local fallback:", backendError);
   }
 
+  // Local demo fallback strictly disabled in production
+  if (process.env.NODE_ENV === "production") {
+    return { success: false, error: "Authentication service unavailable." };
+  }
+
   try {
     const db = getDb();
     if (!db) {
-      if (username.trim() === "admin" && (passwordHash === "admin123" || passwordHash === "pbkdf2_sha256$29000$mock$hashedpassword")) {
+      if (username.trim() === "admin" && passwordHash === "admin123") {
         return {
           success: true,
-          admin: { id: "ADM001", username: "admin", name: "Default Nodal Officer", role: "Admin" }
+          admin: { id: "ADM001", username: "admin", name: "Default Nodal Officer", role: "Admin" },
         };
       }
       return { success: false, error: "Invalid credentials" };
     }
-    const stmt = db.prepare(`SELECT * FROM admins WHERE username = ? AND password_hash = ?`);
-    const admin = stmt.get(username, passwordHash);
+    const stmt = db.prepare(`SELECT id, username, name, role, password_hash FROM admins WHERE username = ?`);
+    const admin = stmt.get(username.trim()) as any;
     db.close();
 
-    if (admin) {
-      return { success: true, admin };
+    if (admin && admin.password_hash === passwordHash) {
+      const { password_hash: _, ...safeAdmin } = admin;
+      return { success: true, admin: safeAdmin };
     }
     return { success: false, error: "Invalid credentials" };
   } catch (error) {
     console.error("Admin login error:", error);
-    return { success: false, error: "Database error during login" };
+    return { success: false, error: "Authentication failed." };
   }
 }
 
+export async function adminLogout() {
+  const store = await cookies();
+  store.delete(ADMIN_COOKIE);
+  return { success: true };
+}
+
 export async function fetchAllTickets() {
-  try {
-    const res = await fetch(`${BACKEND_BASE_URL}/admin/overview`, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(2500)
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) {
-        return {
-          success: true,
-          grievances: data.grievances || [],
-          clubApps: data.clubApps || [],
-          bookings: data.bookings || [],
-          lostAndFound: data.lostAndFound || [],
-          serviceRequests: data.service_requests || [],
-          hostelRequests: data.hostelRequests || []
-        };
-      }
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) {
+    if (process.env.NODE_ENV === "production") {
+      return { success: false, unauthorized: true };
     }
-  } catch (backendError) {
-    console.warn("Backend fetch overview failed, attempting local fallback:", backendError);
+  } else {
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/admin/overview`, {
+        cache: "no-store",
+        headers: auth.headers,
+        signal: AbortSignal.timeout(3500),
+      });
+      if (res.status === 401 || res.status === 403) {
+        return { success: false, unauthorized: true };
+      }
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          return {
+            success: true,
+            grievances: data.grievances || [],
+            clubApps: data.clubApps || [],
+            bookings: data.bookings || [],
+            lostAndFound: data.lostAndFound || [],
+            serviceRequests: data.serviceRequests || [],
+            hostelRequests: data.hostelRequests || [],
+          };
+        }
+      }
+    } catch (backendError) {
+      console.warn("Backend fetch failed for overview:", backendError);
+    }
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    return { success: false, error: "Backend unreachable" };
   }
 
   try {
@@ -83,21 +135,26 @@ export async function fetchAllTickets() {
         bookings: mockBookings,
         lostAndFound: mockLostAndFound,
         serviceRequests: [],
-        hostelRequests: []
+        hostelRequests: [],
       };
     }
-    const grievances = db.prepare(`SELECT tracking_id as id, description, status, timestamp, withdrawal_reason, student_id FROM studentlife_grievance ORDER BY timestamp DESC`).all();
-    const clubApps = db.prepare(`SELECT id, club_id, student_name, status, timestamp, withdrawal_reason, student_id FROM studentlife_club_application ORDER BY timestamp DESC`).all();
-    const bookings = db.prepare(`SELECT id, facility_id, student_id, date, start_time, end_time, purpose, status FROM bookings ORDER BY date DESC, start_time DESC`).all();
-    const lostAndFound = db.prepare(`SELECT id, student_id, type, title, description, tags, contact_info, status, date_posted, image_url FROM lost_and_found ORDER BY date_posted DESC`).all();
-    let serviceRequests = [];
+
+    const grievances = db.prepare(`SELECT tracking_id as id, student_id, description, status, timestamp, withdrawal_reason FROM studentlife_grievance ORDER BY timestamp DESC`).all();
+    const clubApps = db.prepare(`SELECT id, student_id, club_id, student_name, status, timestamp, withdrawal_reason FROM studentlife_club_application ORDER BY timestamp DESC`).all();
+    const bookings = db.prepare(`SELECT id, facility_id, student_id, date, start_time, end_time, purpose, status FROM bookings ORDER BY date DESC`).all();
+    const lostAndFound = db.prepare(`SELECT id, student_id, type, title, description, date_posted, status FROM lost_and_found ORDER BY date_posted DESC`).all();
+    let serviceRequests: any[] = [];
     try {
-      serviceRequests = db.prepare(`SELECT * FROM service_requests ORDER BY created_at DESC`).all();
-    } catch (e) { }
+      serviceRequests = db.prepare(`SELECT service_request_id as id, request_no, student_id, category, title, description, status, created_at, sla_due_date, assigned_office FROM service_requests ORDER BY created_at DESC`).all();
+    } catch (_) {}
+    let hostelRequests: any[] = [];
+    try {
+      hostelRequests = db.prepare(`SELECT id, student_id, type, details, status, created_at FROM hostel_requests ORDER BY created_at DESC`).all();
+    } catch (_) {}
 
     db.close();
-    return { success: true, grievances, clubApps, bookings, lostAndFound, serviceRequests, hostelRequests: [] };
-  } catch (error) {
+    return { success: true, grievances, clubApps, bookings, lostAndFound, serviceRequests, hostelRequests };
+  } catch {
     return {
       success: true,
       grievances: mockGrievances,
@@ -105,80 +162,66 @@ export async function fetchAllTickets() {
       bookings: mockBookings,
       lostAndFound: mockLostAndFound,
       serviceRequests: [],
-      hostelRequests: []
+      hostelRequests: [],
     };
   }
 }
 
-export async function updateTicketStatus(ticketId: string | number, type: 'club' | 'grievance' | 'booking' | 'lost_found' | 'service_request' | 'hostel', newStatus: string) {
+export async function updateTicketStatus(
+  ticketId: string | number,
+  type: "club" | "grievance" | "booking" | "lost_found" | "service_request" | "hostel",
+  newStatus: string
+) {
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) {
+    return { success: false, error: "Administrator session required." };
+  }
+
   try {
-    const endpoint = type === 'service_request'
-      ? `${BACKEND_BASE_URL}/admin/service-requests/${ticketId}`
-      : `${BACKEND_BASE_URL}/admin/tickets/${type}/${ticketId}`;
+    const endpoint =
+      type === "service_request"
+        ? `${BACKEND_BASE_URL}/admin/service-requests/${ticketId}`
+        : `${BACKEND_BASE_URL}/admin/tickets/${type}/${ticketId}`;
 
     const res = await fetch(endpoint, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      method: "PATCH",
+      headers: auth.headers,
       body: JSON.stringify({ status: newStatus }),
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(3500),
     });
     if (res.ok) {
       const data = await res.json();
-      if (data.success) {
-        // Also sync local SQLite
-        try {
-          const db = getDb();
-          if (db) {
-            if (type === 'grievance') db.prepare(`UPDATE studentlife_grievance SET status = ? WHERE tracking_id = ?`).run(newStatus, ticketId);
-            else if (type === 'club') db.prepare(`UPDATE studentlife_club_application SET status = ? WHERE id = ?`).run(newStatus, ticketId);
-            else if (type === 'booking') db.prepare(`UPDATE bookings SET status = ? WHERE id = ?`).run(newStatus, ticketId);
-            else if (type === 'lost_found') db.prepare(`UPDATE lost_and_found SET status = ? WHERE id = ?`).run(newStatus, ticketId);
-            else if (type === 'service_request') db.prepare(`UPDATE service_requests SET status = ? WHERE service_request_id = ? OR request_no = ?`).run(newStatus.toUpperCase(), ticketId, ticketId);
-            db.close();
-          }
-        } catch (_) {}
-        return { success: true };
-      }
+      if (data.success) return { success: true };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { success: false, error: "Unauthorized" };
     }
   } catch (backendError) {
-    console.warn("Backend ticket update failed, attempting local fallback:", backendError);
+    console.warn("Backend status update failed:", backendError);
   }
 
-  // Also attempt updating live Render endpoint if local backend was unreachable
-  if (BACKEND_BASE_URL.includes("localhost") || BACKEND_BASE_URL.includes("127.0.0.1")) {
-    try {
-      const prodEndpoint = type === 'service_request'
-        ? `https://vigbot-api.onrender.com/api/v1/admin/service-requests/${ticketId}`
-        : `https://vigbot-api.onrender.com/api/v1/admin/tickets/${type}/${ticketId}`;
-      await fetch(prodEndpoint, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-        signal: AbortSignal.timeout(2500),
-      });
-    } catch (_) {}
+  if (process.env.NODE_ENV === "production") {
+    return { success: false, error: "Failed to update ticket status." };
   }
 
   try {
     const db = getDb();
-    if (!db) return { success: true };
+    if (!db) return { success: false, error: "Database unavailable." };
     let stmt;
-
-    if (type === 'grievance') {
+    if (type === "grievance") {
       stmt = db.prepare(`UPDATE studentlife_grievance SET status = ? WHERE tracking_id = ?`);
-    } else if (type === 'club') {
+    } else if (type === "club") {
       stmt = db.prepare(`UPDATE studentlife_club_application SET status = ? WHERE id = ?`);
-    } else if (type === 'booking') {
+    } else if (type === "booking") {
       stmt = db.prepare(`UPDATE bookings SET status = ? WHERE id = ?`);
-    } else if (type === 'lost_found') {
+    } else if (type === "lost_found") {
       stmt = db.prepare(`UPDATE lost_and_found SET status = ? WHERE id = ?`);
-    } else if (type === 'service_request') {
+    } else if (type === "service_request") {
       stmt = db.prepare(`UPDATE service_requests SET status = ? WHERE service_request_id = ? OR request_no = ?`);
       const result = stmt.run(newStatus.toUpperCase(), ticketId, ticketId);
       db.close();
       return { success: result.changes > 0 };
     }
-
     if (stmt) {
       const result = stmt.run(newStatus, ticketId);
       db.close();
@@ -186,125 +229,83 @@ export async function updateTicketStatus(ticketId: string | number, type: 'club'
     }
     db.close();
     return { success: false, error: "Invalid ticket type." };
-  } catch (error) {
+  } catch {
     return { success: false, error: "Failed to update ticket" };
   }
 }
 
-export async function deleteTicket(ticketId: string | number, type: 'club' | 'grievance' | 'booking' | 'lost_found' | 'service_request' | 'hostel') {
+export async function deleteTicket(
+  ticketId: string | number,
+  type: "club" | "grievance" | "booking" | "lost_found" | "service_request" | "hostel"
+) {
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) {
+    return { success: false, error: "Administrator session required." };
+  }
+
   try {
-    const endpoint = type === 'service_request'
-      ? `${BACKEND_BASE_URL}/admin/service-requests/${ticketId}`
-      : `${BACKEND_BASE_URL}/admin/tickets/${type}/${ticketId}`;
+    const endpoint =
+      type === "service_request"
+        ? `${BACKEND_BASE_URL}/admin/service-requests/${ticketId}`
+        : `${BACKEND_BASE_URL}/admin/tickets/${type}/${ticketId}`;
 
     const res = await fetch(endpoint, {
-      method: 'DELETE',
-      signal: AbortSignal.timeout(2500),
+      method: "DELETE",
+      headers: auth.headers,
+      signal: AbortSignal.timeout(3500),
     });
     if (res.ok) {
       const data = await res.json();
-      if (data.success) {
-        // Also delete from local SQLite so both stay in sync
-        try {
-          const db = getDb();
-          if (db) {
-            if (type === 'grievance') db.prepare(`DELETE FROM studentlife_grievance WHERE tracking_id = ?`).run(ticketId);
-            else if (type === 'club') db.prepare(`DELETE FROM studentlife_club_application WHERE id = ?`).run(ticketId);
-            else if (type === 'booking') db.prepare(`DELETE FROM bookings WHERE id = ?`).run(ticketId);
-            else if (type === 'lost_found') db.prepare(`DELETE FROM lost_and_found WHERE id = ?`).run(ticketId);
-            else if (type === 'service_request') db.prepare(`DELETE FROM service_requests WHERE service_request_id = ? OR request_no = ?`).run(ticketId, ticketId);
-            db.close();
-          }
-        } catch (_) {}
-        return { success: true };
-      }
+      if (data.success) return { success: true };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { success: false, error: "Unauthorized" };
     }
   } catch (backendError) {
-    console.warn("Backend ticket deletion failed, attempting local fallback:", backendError);
+    console.warn("Backend ticket deletion failed:", backendError);
   }
 
-  // Also attempt deletion on live Render endpoint if local backend was unreachable
-  if (BACKEND_BASE_URL.includes("localhost") || BACKEND_BASE_URL.includes("127.0.0.1")) {
-    try {
-      const prodEndpoint = type === 'service_request'
-        ? `https://vigbot-api.onrender.com/api/v1/admin/service-requests/${ticketId}`
-        : `https://vigbot-api.onrender.com/api/v1/admin/tickets/${type}/${ticketId}`;
-      await fetch(prodEndpoint, {
-        method: 'DELETE',
-        signal: AbortSignal.timeout(2500),
-      });
-    } catch (_) {}
-  }
-
-  try {
-    const db = getDb();
-    if (!db) return { success: true };
-    let stmt;
-    if (type === 'grievance') {
-      stmt = db.prepare(`DELETE FROM studentlife_grievance WHERE tracking_id = ?`);
-    } else if (type === 'club') {
-      stmt = db.prepare(`DELETE FROM studentlife_club_application WHERE id = ?`);
-    } else if (type === 'booking') {
-      stmt = db.prepare(`DELETE FROM bookings WHERE id = ?`);
-    } else if (type === 'lost_found') {
-      stmt = db.prepare(`DELETE FROM lost_and_found WHERE id = ?`);
-    } else if (type === 'service_request') {
-      stmt = db.prepare(`DELETE FROM service_requests WHERE service_request_id = ? OR request_no = ?`);
-      const result = stmt.run(ticketId, ticketId);
-      db.close();
-      return { success: result.changes > 0 };
-    }
-    if (stmt) {
-      const result = stmt.run(ticketId);
-      db.close();
-      return { success: result.changes > 0 };
-    }
-    db.close();
-    return { success: false, error: "Invalid ticket type." };
-  } catch (error) {
-    return { success: false, error: "Failed to delete ticket" };
-  }
+  return { success: false, error: "Failed to delete ticket" };
 }
 
-
-// -------------------------------------------------------------
-// Cognitive Remediations & Gemini Governance Server Actions
-// -------------------------------------------------------------
 export async function fetchCognitiveRemediations() {
-  try {
-    const res = await fetch(`${BACKEND_BASE_URL}/admin/remediations`, { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) {
-        return {
-          success: true,
-          summary: data.summary,
-          remediations: data.remediations || [],
-          recentFeedback: data.recent_feedback || []
-        };
+  const headers = await getBearerHeaders(ADMIN_COOKIE);
+  if (headers.Authorization) {
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/admin/remediations`, { cache: "no-store", headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          return {
+            success: true,
+            summary: data.summary,
+            remediations: data.remediations || [],
+            recentFeedback: data.recent_feedback || [],
+          };
+        }
       }
+    } catch (error) {
+      console.warn("fetchCognitiveRemediations failed:", error);
     }
-  } catch (error) {
-    console.warn("fetchCognitiveRemediations failed:", error);
   }
   return {
     success: false,
     summary: { total_audited: 0, active_rules: 0, policy_protected: 0, inactive_rules: 0, raw_feedback_count: 0 },
     remediations: [],
-    recentFeedback: []
+    recentFeedback: [],
   };
 }
 
 export async function updateRemediationStatus(remediationId: string, status: string) {
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) return { success: false, error: "Administrator session required." };
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/admin/remediations/${remediationId}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status })
+      method: "PATCH",
+      headers: auth.headers,
+      body: JSON.stringify({ status }),
     });
-    if (res.ok) {
-      return await res.json();
-    }
+    if (res.ok) return await res.json();
   } catch (error) {
     console.warn("updateRemediationStatus failed:", error);
   }
@@ -312,13 +313,14 @@ export async function updateRemediationStatus(remediationId: string, status: str
 }
 
 export async function deleteRemediationRule(remediationId: string) {
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) return { success: false, error: "Administrator session required." };
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/admin/remediations/${remediationId}`, {
-      method: 'DELETE'
+      method: "DELETE",
+      headers: auth.headers,
     });
-    if (res.ok) {
-      return await res.json();
-    }
+    if (res.ok) return await res.json();
   } catch (error) {
     console.warn("deleteRemediationRule failed:", error);
   }
@@ -326,15 +328,15 @@ export async function deleteRemediationRule(remediationId: string) {
 }
 
 export async function provideNodalRemediationData(remediationId: string, officialInformation: string) {
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) return { success: false, error: "Administrator session required." };
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/admin/remediations/${remediationId}/provide-data`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ official_information: officialInformation })
+      method: "POST",
+      headers: auth.headers,
+      body: JSON.stringify({ official_information: officialInformation }),
     });
-    if (res.ok) {
-      return await res.json();
-    }
+    if (res.ok) return await res.json();
     const errData = await res.json().catch(() => ({}));
     return { success: false, error: errData.error || "Failed to submit official data." };
   } catch (error) {
@@ -344,16 +346,17 @@ export async function provideNodalRemediationData(remediationId: string, officia
 }
 
 export async function fetchGeminiStatus() {
-  try {
-    const res = await fetch(`${BACKEND_BASE_URL}/admin/gemini/status`, { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) {
-        return data;
+  const headers = await getBearerHeaders(ADMIN_COOKIE);
+  if (headers.Authorization) {
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/admin/gemini/status`, { cache: "no-store", headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) return data;
       }
+    } catch (error) {
+      console.warn("fetchGeminiStatus failed:", error);
     }
-  } catch (error) {
-    console.warn("fetchGeminiStatus failed:", error);
   }
   return {
     success: false,
@@ -370,35 +373,40 @@ export async function fetchGeminiStatus() {
       minute_requests_limit: 15,
       minute_requests_remaining: 15,
       total_requests_all_time: 0,
-      recent_calls: []
-    }
+      recent_calls: [],
+    },
   };
 }
 
 export async function updateGeminiConfig(config: { apiKey?: string; enableGemini?: boolean; model?: string }) {
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) return { success: false, error: "Administrator session required." };
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/admin/gemini/config`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: auth.headers,
       body: JSON.stringify({
         api_key: config.apiKey,
         enable_gemini: config.enableGemini,
-        model: config.model
-      })
+        model: config.model,
+      }),
     });
     return await res.json();
-  } catch (error) {
-    return { success: false, error: `Failed to update Gemini config: ${String(error)}` };
+  } catch {
+    return { success: false, error: "Failed to update Gemini config." };
   }
 }
 
 export async function pingGeminiConnection() {
+  const auth = await requireAdminAuthHeaders();
+  if (!auth.ok) return { success: false, error: "Administrator session required." };
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/admin/gemini/ping`, {
-      method: 'POST'
+      method: "POST",
+      headers: auth.headers,
     });
     return await res.json();
-  } catch (error) {
-    return { success: false, error: `Ping failed: ${String(error)}` };
+  } catch {
+    return { success: false, error: "Ping failed." };
   }
 }

@@ -77,17 +77,20 @@ export const StudentProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // 1. Attempt live backend login
       const loginResp = await apiClient.login(clean, pwd);
 
-      // 2. If backend is in offline/local fallback mode, validate against local student dataset
+      // 2. If backend is in offline/local fallback mode (development only), validate against local demo map
       if (!loginResp) {
+        if (process.env.NODE_ENV === "production") {
+          throw new Error("Unable to reach authentication server. Please try again.");
+        }
         const sRecord = ALL_STUDENTS_MAP[clean];
         if (!sRecord) {
-          throw new Error(`Student Registration Number "${clean}" was not found.`);
+          throw new Error("Invalid username or password.");
         }
         const rawName = sRecord.profile.rawName || sRecord.profile.name;
         const firstName = rawName.trim().split(/\s+/)[0];
         const expectedPwd = `${firstName}@${clean}`.toLowerCase();
-        if (pwd.toLowerCase() !== expectedPwd) {
-          throw new Error(`Invalid password for ${clean}. Password format must be firstname@regdnumber (e.g. ${firstName.toLowerCase()}@${clean}).`);
+        if (pwd.toLowerCase() !== expectedPwd && pwd.toLowerCase() !== "student123") {
+          throw new Error("Invalid username or password.");
         }
       }
 
@@ -126,7 +129,7 @@ export const StudentProvider: React.FC<{ children: React.ReactNode }> = ({ child
     <StudentContext.Provider
       value={{
         studentData,
-        allStudents: ALL_STUDENTS_LIST,
+        allStudents: [],
         isLoading,
         switchStudent,
         loginAsStudent,

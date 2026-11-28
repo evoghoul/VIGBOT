@@ -88,6 +88,36 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 2: Security Hardening (Highest Priority)
+
+### Fixed Vulnerabilities & Controls
+1. **Authentication, Password Hashing & Token Lifecycle (`config.py`, `security.py`, `routes_auth.py`)**:
+   - Replaced `python-jose` + `passlib` (`CVE-2026-85394`, `CVE-2024-23342`) with `PyJWT>=2.9.0` (pinned `HS256`, required `exp` + `sub` + `jti` + `token_type`) and direct `bcrypt>=4.1.0`.
+   - Removed victim first-name & expected password format leakage from `POST /api/v1/auth/login` 401 messages.
+   - Enforced `ENVIRONMENT=production` startup validation (`SECRET_KEY` >= 32 bytes non-default, non-wildcard `FRONTEND_ORIGINS`) and strictly disabled `"student123"`, `"admin123"`, `firstname@rollno`, and `"mock:"` demo bypasses in production.
+   - Added failed-login lockout (5 failures -> `429 Retry-After`), `POST /api/v1/auth/refresh`, and JTI-revoking `POST /api/v1/auth/logout`.
+2. **Row-Level Access Control (RLAC) & IDOR (`database.py`, `nlu_engine.py`, `routes_conversations.py`, `routes_community.py`, `routes_admin.py`, `main.py`)**:
+   - Eliminated the dangerous `SELECT student_id FROM students LIMIT 1` fallback in `DataRepository._resolve_student_id`; unknown sessions now fail closed (`None` / `[]` / `PermissionError`).
+   - Added `get_current_admin` JWT dependency across ALL `/api/v1/admin/*` routes and `GET /api/v1/students` (removing static `nodal-token-{id}` and `.env` disk mutation).
+   - Required student JWT on `/api/v1/community/*` mutations (`POST`) and personal reads (`GET /hostel`, `GET /events`), rejecting foreign `student_id` spoofing with `403`.
+   - Fixed conversation feedback IDOR (`routes_conversations.py` now checks conversation ownership with 404 before recording feedback or scheduling audit).
+   - Expanded `NLUEngine.is_prompt_injection_or_unauthorized_cross_student` with Unicode NFKC normalization, zero-width stripping, spaced/hyphenated roll matching, English/Telugu/Hindi third-person snooping patterns, and SQL/system injection triggers.
+3. **Network, Docs, Input & Log Hygiene (`main.py`, `middleware/security_middleware.py`, `models/schemas.py`, `distress_tool.py`)**:
+   - Disabled `/docs`, `/redoc`, `/api/v1/openapi.json` when `ENVIRONMENT=production`.
+   - Removed wildcard `allow_origin_regex` CORS matching; restricted CORS to explicit `FRONTEND_ORIGINS`.
+   - Added pure-ASGI `SecurityMiddleware` for body-size caps (`413`), sliding-window rate limits (`429`), and `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` headers.
+   - Stripped raw student names, roll numbers, tokens, and distress trigger text from logs and moved Gemini key validation headers to `x-goog-api-key`.
+4. **Frontend Hardening (`FRONTEND/`)**:
+   - Sanitized markdown link `href` schemes in `markdown-text.tsx` (`http`/`https`/`mailto`/`/`/`#` only).
+   - Synced admin and student sessions into `httpOnly` `SameSite=Lax` cookies via Server Actions, wired Bearer auth into `admin.ts` & community actions/views, removed `"aman@" + savedRoll` auto-relogin & hardcoded `251FA04E13` in `BookingModal.tsx`, guarded corrupt JSON in `/admin`, removed `ALL_STUDENTS_LIST` exposure from `StudentContext`, and gated UI demo hints out of production builds.
+5. **Supply Chain Audits**:
+   - `pip-audit`: **0 known vulnerabilities** (down from 3 after removing `python-jose` and `ecdsa`).
+   - `npm audit`: **0 vulnerabilities** (down from 25 after upgrading `next` to `16.4.6` and `npm audit fix`).
+
+- **Verification (`USE_IN_MEMORY_DB=true` + Frontend CI checks):** `167 passed, 3 skipped, 1 deselected` pytest; `tsc --noEmit`, `eslint`, and `next build` all exit 0.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.

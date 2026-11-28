@@ -4,6 +4,7 @@ import { Store, Tag, Plus, IndianRupee } from "lucide-react";
 import { getMarketplaceListings, createMarketplaceListing } from "@/actions/marketplace";
 import { useStudent } from "@/context/StudentContext";
 import { CURRENT_STUDENT } from "@/data/student";
+import { apiClient } from "@/lib/api-client";
 
 export const MarketplaceView = () => {
   const { studentData } = useStudent();
@@ -62,9 +63,13 @@ export const MarketplaceView = () => {
     if (!created) {
       try {
         const backendUrl = getBackendUrl();
+        const token = apiClient.getToken();
         const res = await fetch(`${backendUrl}/community/marketplace`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
           body: JSON.stringify({
             student_id: studentId,
             title: newTitle,
