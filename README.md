@@ -24,7 +24,7 @@ VIGBOT is fully deployed and operational across cloud infrastructure:
 - **Live Cloud Database on Neon Lakebase Postgres**: Decoupled serverless storage running on AWS US East (Ohio), fully seeded with 315 students, 22 faculty, 977 attendance logs, 2,922 marks records, 4,944 timetable slots, and institutional knowledge tables.
 - **Answer-First Rule & 23-Tool Registry**: Every factual query provides a direct, verifiable answer in the first sentence with structured data badges and source citations.
 - **Campus Spatial Directory & Dijkstra Navigation Graph**:
-  - Algorithmic pathfinding across 23 campus nodes and 18 directed edges from Main Gate (Node 0) to Convocation Hall, NTR Library, MHP Canteen, Zest Supermarket, N-Block, E-Block, and U-Block.
+  - Algorithmic pathfinding across 18 connected campus nodes (+ 5 legacy `LOC_*` aliases mapped cleanly) via 18 bidirectional edges from Main Gate (`NODE_0_MAIN_GATE`) to Convocation Hall, NTR Library, MHP Canteen, Zest Supermarket, N-Block, E-Block, and U-Block.
   - **N-Block**: Computer Science & Engineering Block (housing 2nd and 3rd-year senior students in CSE, CS, and AI/ML), located on Path Beta **just beside Zest**, directly facing Vignan Vihar Boys Hostel (~240m from Main Gate).
   - **Zest (Supermarket)**: Central on-campus supermarket catering to daily student necessities, groceries, and stationery, located along Path Alpha immediately adjacent to MHP Canteen on the right.
   - **Intelligent Query Adaptation**: Strict distinction between **Informational Building Inquiries** (*"What is N-Block?"* $\to$ structured block profile with cohorts, departments, and facilities) versus **Directional Navigation** (*"Where is N-Block?"* $\to$ step-by-step turn-by-turn walking route).
@@ -140,18 +140,11 @@ npm run dev
 
 ---
 
-## Demo Student Login Credentials
+## Development Accounts & Production Security Notice
 
-Use these verified institutional student credentials to test login, attendance telemetry, marks, timetable, and conversational AI:
+For security, default demo passwords are **disabled** whenever `ENVIRONMENT=production` (Vercel/Render production deploys must configure strong `SECRET_KEY`, exact `FRONTEND_ORIGINS`, and hashed `ADMIN_PASSWORD_HASH` via environment variables — see `.env.example` and `BACKEND/alembic/`).
 
-| Field | Primary Demo Credential | Secondary Demo Credential | Alternative Demo Credential |
-| :--- | :--- | :--- | :--- |
-| **Roll Number / Username** | `251FA04E13` | `24CSE001` | `24CSE002` |
-| **Password** | `student123` | `student123` | `student123` |
-| **Student Name** | Aman Kumar | Asha Reddy | Rahul Verma |
-| **Branch & Section** | B.Tech CSE (Section 7, N-312) | B.Tech CSE (Section A) | B.Tech CSE (Section A) |
-| **Class Teacher** | Mr. T. Latesh Babu | Faculty Advisor | Faculty Advisor |
-| **Attendance State** | OOP through Java: 74.42% (Needs 1 class for 75%) | Digital Electronics: 68.0% (Needs 14 classes for 75%) | Data Structures: 70.0% (Needs 8 classes for 75%) |
+In local development (`ENVIRONMENT=development`), sample seeded student and Nodal Officer test accounts are available in `database/vigbot.db` for verifying login, RLAC isolation, attendance telemetry, timetable, and chat flows. See `REPORT.md` for architecture, test metrics, and rollback instructions, and `HUMAN_TODO.md` for deployment action items.
 
 ---
 

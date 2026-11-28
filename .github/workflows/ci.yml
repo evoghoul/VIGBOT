@@ -1,0 +1,71 @@
+name: VIGBOT CI
+
+on:
+  push:
+    branches: [main, fix/vigbot-hardening]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: BACKEND/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r BACKEND/requirements.txt
+          pip install pip-audit
+
+      - name: Run pytest suite (offline / isolated DB)
+        env:
+          USE_IN_MEMORY_DB: "true"
+          SECRET_KEY: "ci-ephemeral-secret-key-for-automated-testing-only"
+          ENVIRONMENT: "test"
+        run: pytest -q --tb=short
+
+      - name: Run pip-audit on backend requirements
+        run: pip-audit -r BACKEND/requirements.txt
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: FRONTEND
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: FRONTEND/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Production build
+        env:
+          NEXT_PUBLIC_BACKEND_URL: http://localhost:8000/api/v1
+        run: npm run build
+
+      - name: Run npm audit
+        run: npm audit --audit-level=high

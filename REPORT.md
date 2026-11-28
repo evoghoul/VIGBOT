@@ -238,6 +238,26 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 9: CI, Env Examples, Dead-Code Cleanup, Docs & Ponytail Debt
+
+### Cleanups & Additions
+1. **Verified Dead Code Removed (0 active imports confirmed prior to deletion):**
+   - `FRONTEND/src/lib/verify-engine.ts`
+   - `FRONTEND/src/actions/calendar.ts`
+   - `BACKEND/app/research/qa_generator.py`
+   - `scripts/legacy_patches/` (8 one-off legacy migration scripts)
+   - `BACKEND/app/agent/__pycache__/local_llm.cpython-312.pyc` (orphaned bytecode)
+2. **Environment & CI Automation:**
+   - Added unified root `.env.example` alongside updated `BACKEND/.env.example`.
+   - Added `.github/workflows/ci.yml` running offline pytest (`USE_IN_MEMORY_DB=true`), `pip-audit -r BACKEND/requirements.txt`, Frontend `tsc --noEmit`, `npm run lint`, `npm run build`, and `npm audit --audit-level=high`.
+3. **Documentation & Debt Ledger:**
+   - Updated `README.md` to match the verified campus graph (`18` connected spatial nodes + `5` legacy `LOC_*` aliases via `18` bidirectional edges) and removed plaintext `student123` credentials from public documentation.
+   - Added `PONYTAIL_DEBT.md` via `/ponytail-debt` listing all **3** intentional single-process shortcuts and their exact upgrade triggers (`0` with no trigger).
+4. **Ponytail Diff Review (`/ponytail-review`):**
+   - Audited full diff across branch `fix/vigbot-hardening`: zero secrets printed/committed, zero removed public endpoints or broken JSON contracts, all 9 phases cleanly separated into focused commits.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.
