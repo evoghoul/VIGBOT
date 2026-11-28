@@ -181,6 +181,26 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 6: Database Schema, Indexes & Alembic
+
+### Schema Review Findings
+- Audited all 53 runtime SQLite tables in `database/vigbot.db` and `BACKEND/app/db_init.py`:
+  - **Missing Indexes:** **0 explicit secondary indexes** existed across the live SQLite schema (`PRAGMA` / `sqlite_master` showed none on `student_id`, `user_id`, `roll_no`, `conversation_id`, `created_at`, `stat_date`, or `status`).
+  - **Constraints & Nullability Debt:** Live app tables in `vigbot.db` and `db_init.py` use permissive nullable schemas with only 5 explicit FKs (`bookings`, `knowledge_procedure_step`, `studentlife_*`) compared to the normalized Postgres DDL in `database/source/schema_full.sql`. Enforcing strict `NOT NULL` / FK constraints retroactively without full data backfill would break synthetic-session test fixtures; recorded as additive backlog rather than mutating existing columns/rows.
+- **Unconditional Startup Seeding:** `db_init.init_postgres_schema()` previously ran all 19 `_seed_*` routines on every app startup regardless of `ENVIRONMENT`.
+
+### Fixes & Migrations Added
+1. **Alembic Migrations (`BACKEND/alembic.ini`, `BACKEND/alembic/env.py`, `BACKEND/alembic/versions/`)**:
+   - Configured Alembic to resolve DDL URL via `settings.get_migration_database_url()` prioritizing `DATABASE_URL_UNPOOLED` (falling back to `DATABASE_URL` or `ALEMBIC_DATABASE_URL` for isolated migration tests), while runtime traffic continues using pooled `DATABASE_URL`.
+   - `20261128_0001_baseline_schema.py`: Idempotent baseline matching current runtime tables cleanly across both PostgreSQL and SQLite.
+   - `20261128_0002_add_performance_indexes.py`: Additive & reversible secondary indexes (`BACKEND/app/db_indexes.py` single source of truth) covering **24 indexes** on `student_id`, `user_id`, `roll_no`, `conversation_id`, `created_at`, `stat_date`, `date`, `date_posted`, `due_date`, `exam_date`, and `status`.
+   - Verified `upgrade head`, `downgrade 20261128_0001`, re-upgrade, and `downgrade base` on isolated throwaway fresh and copied `vigbot.db` SQLite databases (with 0 row loss).
+2. **Production Seed Gate (`BACKEND/app/config.py`, `BACKEND/app/db_init.py`)**:
+   - Added `DATABASE_URL_UNPOOLED` and `ENABLE_DB_AUTO_SEED` (`false` by default when `ENVIRONMENT=production`), ensuring idempotent seeding is skipped automatically in production startup while index creation still runs safely.
+   - `pip-audit -r BACKEND/requirements.txt`: **No known vulnerabilities found** after adding `alembic>=1.14.0`.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.

@@ -1,17 +1,33 @@
-"""db_init.py - Bootstraps optional Postgres tables and seeds demo data on startup."""
+"""db_init.py - Bootstraps optional Postgres tables and seeds demo data on startup (dev only by default)."""
 import logging
+from typing import Optional
 logger = logging.getLogger(__name__)
 
-def init_postgres_schema():
+def init_postgres_schema(seed_data: Optional[bool] = None):
+    from app.config import settings
     from app.database import is_postgres_configured, get_db_connection
+    from app.db_indexes import ensure_indexes_for_tables
     if not is_postgres_configured():
         return
+    should_seed = (
+        bool(seed_data)
+        if seed_data is not None
+        else (not settings.IS_PRODUCTION and bool(getattr(settings, "ENABLE_DB_AUTO_SEED", True)))
+    )
     logger.info("PostgreSQL detected - bootstrapping optional tables...")
     try:
         conn = get_db_connection()
         cur = conn.cursor()
         _create_tables(cur)
+        cur.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        existing = {r["tablename"] if hasattr(r, "keys") and "tablename" in r.keys() else r[0] for r in cur.fetchall()}
+        ensure_indexes_for_tables(cur, existing)
         conn.commit()
+        if not should_seed:
+            logger.info("Schema bootstrap complete. Skipping demo seeding (production or ENABLE_DB_AUTO_SEED=false).")
+            cur.close()
+            conn.close()
+            return
         logger.info("Schema bootstrap complete. Seeding demo data...")
         _seed_calendar_events(cur, conn)
         _seed_lost_and_found(cur, conn)

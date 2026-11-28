@@ -266,6 +266,9 @@ def _init_sqlite_auxiliary_tables(conn: sqlite3.Connection):
             created_at TEXT NOT NULL
         )
     """)
+    from app.db_indexes import ensure_indexes_for_tables
+    existing = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    ensure_indexes_for_tables(conn, existing)
     conn.commit()
 
 def get_db_connection():

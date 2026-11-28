@@ -40,9 +40,34 @@ class Settings(BaseSettings):
     def IS_PRODUCTION(self) -> bool:
         return (self.ENVIRONMENT or "").strip().lower() == "production"
 
-    # Database: Default to persistent SQLite database at database/vigbot.db
+    def get_migration_database_url(self) -> str:
+        """
+        Resolves DDL migration DB URL, strictly preferring DATABASE_URL_UNPOOLED over pooled DATABASE_URL.
+        Normalizes postgres:// / postgresql:// for SQLAlchemy 2 + psycopg.
+        """
+        raw_url = (
+            os.getenv("ALEMBIC_DATABASE_URL", "").strip()
+            or (self.DATABASE_URL_UNPOOLED or "").strip()
+            or (self.DATABASE_URL or "").strip()
+            or "sqlite:///database/vigbot.db"
+        )
+        if raw_url.startswith("postgres://"):
+            return "postgresql+psycopg://" + raw_url[len("postgres://"):]
+        if raw_url.startswith("postgresql://") and "+psycopg" not in raw_url:
+            return "postgresql+psycopg://" + raw_url[len("postgresql://"):]
+        return raw_url
+
+    # Database: pooled DATABASE_URL for runtime, DATABASE_URL_UNPOOLED for migrations
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///database/vigbot.db" if os.path.exists(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "database", "vigbot.db"))) else "sqlite:///database/vigbot.db")
+    DATABASE_URL_UNPOOLED: str = os.getenv("DATABASE_URL_UNPOOLED", "")
     USE_IN_MEMORY_DB: bool = os.getenv("USE_IN_MEMORY_DB", "false").lower() in ("true", "1", "yes")
+    ENABLE_DB_AUTO_SEED: bool = (
+        os.getenv(
+            "ENABLE_DB_AUTO_SEED",
+            "false" if os.getenv("ENVIRONMENT", "development").strip().lower() in ("production", "prod") else "true",
+        ).strip().lower()
+        in ("true", "1", "yes")
+    )
 
     # LLM Provider Configuration (Primary: Gemini, disabled when ENABLE_GEMINI is false)
     ENABLE_GEMINI: bool = os.getenv("ENABLE_GEMINI", "false").lower() in ("true", "1", "yes")
