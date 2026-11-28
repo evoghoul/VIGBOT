@@ -26,9 +26,9 @@ No secret values are printed below.
 
 3. **Verify Campus Counselor, Helpline Numbers & Placeholder Contacts**
    - **Where found:**
-     - `BACKEND/app/tools/distress_tool.py` (contains placeholder-looking phone numbers such as `+91-98765-43210` and `+91-98481-12345`).
-     - `FRONTEND/src/components/distress/DistressSupportOverlay.tsx` (lists `Dr. Ananya Roy`, `Health Block Room 104`, hotline `1800-599-0019` [Tele-MANAS India], plus faculty mentor cabins/phones).
-   - **Action needed:** Confirm the real VFSTR Vadlamudi 24/7 Campus Wellness Center phone number, Student Counselor name/office/hours, and emergency security extension before next deployment.
+     - `BACKEND/app/tools/distress_tool.py` (contains placeholder-looking campus contact `+91-98765-43210`, unverified Vandrevala string `+91-9999-666-555`, National Tele-MANAS `14416`, and `Room 102, Student Activity Building`).
+     - `FRONTEND/src/components/distress/DistressSupportOverlay.tsx` (lists `Dr. Ananya Roy`, `Health Block Room 104`, Kiran hotline `tel:18005990019`, and mentor contacts).
+   - **Action needed:** Confirm the real VFSTR Vadlamudi 24/7 Campus Wellness Center phone number, resolve Room 102 vs Room 104 discrepancy, verify Student Counselor name/office/hours, and confirm official helpline numbers (`14416` / `1800-599-0019` / Vandrevala real helpline) before next deployment.
 
 ---
 

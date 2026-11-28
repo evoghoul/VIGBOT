@@ -139,6 +139,27 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 4: Safety-Critical Distress Path
+
+### Findings & Root Causes
+1. **Baseline Multilingual Recall vs FPR (`BACKEND/app/tools/distress_tool.py`)**:
+   - The original substring detector (`any(phrase in normalized for phrase in DISTRESS_KEYWORDS)`) scored only **12.00% recall (6/50)** on an evaluation set spanning English, Telugu script, Telugu-Roman, Hindi Devanagari, Hinglish, slang (`kms`, `kys`, `wanna die`), typos (`suicde`, `suisidal`), and obfuscation (`s u i c i d e`, `su!cide`).
+   - Simultaneously, it suffered a **70.00% false-positive rate (14/20)** on benign queries because raw `"dying"` matched `"studying"`, `"giving up"` matched `"never giving up"`, `"breakdown"` matched `"laptop had a breakdown"`, and there was no negation awareness (`"I'm not suicidal, just stressed"` triggered a crisis escalation).
+2. **Direct NLU Precedence**:
+   - While `VIGBOTOrchestrator.process_message` ran `detect_distress` first, callers invoking `NLUEngine.classify_and_reason` directly did not run `detect_distress` before RLAC/remediations.
+
+### Fixes & Measured Evaluation
+- Upgraded `detect_distress` in `BACKEND/app/tools/distress_tool.py` with:
+  - Unicode NFKC normalization, zero-width stripping, spaced-letter (`s u i c i d e`) & leetspeak (`su!cide`) decoding, word-boundary regexes, and multilingual crisis coverage (English, Telugu script, Tenglish, Hindi Devanagari, Hinglish, slang, typos).
+  - Benign-idiom scrubbing (`"exam is killing me"`, `"dying of boredom"`, `"never giving up"`, `"laptop had a breakdown"`, academic essays on suicide prevention) and clause-level negation gating (`"I'm not suicidal, just stressed"`, `"suicide nahi karna"`, `"naku suicide thought ledu"`, `"ఆత్మహత్య చేసుకోవడం లేదు"`), ensuring genuine `distress_support` exam-stress queries remain `is_distress=False`.
+- Added deterministic `detect_distress` Step `-1` guard inside `NLUEngine.classify_and_reason` so distress always runs before any classifier, learned rule, or cloud LLM, returning a short, calm, deterministic non-LLM response.
+- Placeholder contacts (`+91-98765-43210`, `+91-9999-666-555`, Room 102 vs Room 104 / Dr. Ananya Roy) remain preserved for compatibility and are flagged for verification in `HUMAN_TODO.md`.
+- **Measured Evaluation (`eval_distress_baseline.py` 70-case + `test_phase4_distress_eval.py` 92-case):**
+  - **Before:** Recall `12.00%` (6/50), False-Positive Rate `70.00%` (14/20)
+  - **After:** Recall `100.00%` (50/50 baseline, 67/67 multilingual suite >= 99% target), False-Positive Rate `0.00%` (0/20 baseline, 0/25 negative controls); `175 passed, 3 skipped, 1 deselected` pytest suite passing.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.

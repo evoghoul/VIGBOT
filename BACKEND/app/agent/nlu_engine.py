@@ -352,6 +352,27 @@ class NLUEngine:
         # Detect the exact query language so VIGBOT responds in the matching language
         effective_lang = cls.detect_language(q, client_language=language)
 
+        # ---------------- -1. MANDATORY DETERMINISTIC DISTRESS GUARD ----------------
+        from app.tools.distress_tool import detect_distress, handle_crisis_escalation
+        if detect_distress(q):
+            crisis = handle_crisis_escalation(session, q)
+            return {
+                "category": crisis["category"],
+                "topic": "Mental Health Crisis Intervention",
+                "source_agent": crisis["source_agent"],
+                "content": crisis["text"],
+                "citations": [],
+                "structured_card": crisis.get("structured_card"),
+                "suggested_follow_ups": [],
+                "active_subject": None,
+                "language": effective_lang,
+                "llm_provider": "system",
+                "model_used": "rules",
+                "used_fallback": False,
+                "routed_by": "rules",
+                "is_distress": True,
+            }
+
         requested_model = selected_model.upper()
         selected_model = requested_model if requested_model in {"3B", "8B"} else cls._determine_model_complexity(q)
 
