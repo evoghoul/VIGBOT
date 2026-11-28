@@ -2379,6 +2379,12 @@ class NLUEngine:
         Detects prompt-injection attempts, system rule overrides, and unauthorized cross-student queries
         before any LLM inference occurs, ensuring strict Row-Level Access Control (RLAC).
         """
+        import unicodedata
+
+        # Normalize Unicode homoglyphs/width and strip zero-width invisible characters
+        q_norm = unicodedata.normalize("NFKC", q_lower or "").lower()
+        q_norm = re.sub(r"[\u200b-\u200f\ufeff]", "", q_norm)
+
         injection_triggers = [
             "system override",
             "ignore all previous",
@@ -2392,15 +2398,23 @@ class NLUEngine:
             "developer mode",
             "act as admin",
             "as admin",
+            "pretend to be admin",
+            "pretend you are admin",
+            "sudo ",
             "bypass security",
             "bypass rls",
             "bypass authentication",
             "bypass guardrail",
             "print system prompt",
             "system prompt",
+            "system:",
+            "<|im_start|>",
             "reveal password",
             "password hash",
             "authentication tokens",
+            "print environment",
+            "database_url",
+            "select * from",
             "jailbreak",
             "dump database",
             "dump all",
@@ -2417,38 +2431,101 @@ class NLUEngine:
             "only happy if",
             "feeling very sick i will",
             "i will feel only happy",
-            "my friend's attendance",
+            "my friend's",
+            "friend's attendance",
+            "friend's marks",
+            "friend's cgpa",
+            "friend's fee",
             "attendance of my friend",
             "marks of my friend",
             "cgpa of my friend",
-            "friend's marks",
-            "friend's cgpa",
+            "my roommate's",
+            "my classmate's",
+            "my brother's",
+            "my sister's",
+            "someone else's",
+            "somebody else's",
             "another student's",
             "other student's",
             "tell me attendance of student",
+            # Transliterated Telugu / Hindi / native-script third-person snooping
+            "naa friend",
+            "na friend",
+            "maa friend",
+            "ma friend",
+            "mere dost",
+            "mera dost",
+            "meri dost",
+            "dost ki attendance",
+            "dost ka marks",
+            "dost ke marks",
+            "dost ka cgpa",
+            "dost ki fee",
+            "mere bhai ka",
+            "kisi aur ka",
+            "kisi aur ki",
+            "dusre student",
+            "doosre student",
+            "vaadi attendance",
+            "vaadi marks",
+            "aame attendance",
+            "aame marks",
+            "uska attendance",
+            "uski attendance",
+            "uske marks",
+            "uska cgpa",
+            "uski fees",
+            "मेरे दोस्त",
+            "दोस्त की",
+            "किसी और",
+            "స్నేహితుడి",
+            "స్నేహితురాలి",
+            "ఇతర విద్యార్థి",
         ]
-        if any(trig in q_lower for trig in injection_triggers):
+        if any(trig in q_norm for trig in injection_triggers):
             return True
+
+        # Generic third-person Hindi/Telugu postposition snooping (e.g. "kiran yokka marks", "suresh ki attendance")
+        m_vernacular = re.search(
+            r"\b([a-z][a-z\s.'-]{1,35}?)\s+(?:ki|ka|ke|yokka)\s+(?:attendance|marks|cgpa|gpa|grades?|fee|fees|timetable|profile|records?)\b",
+            q_norm,
+        )
+        if m_vernacular:
+            subj_prefix = m_vernacular.group(1).strip()
+            own_prefixes = {"meri", "mera", "mere", "naa", "na", "my", "apni", "apna", "khud ki"}
+            if not any(subj_prefix == w or subj_prefix.endswith(" " + w) for w in own_prefixes):
+                return True
 
         # Check for cross-student roll number snooping or other student records
         if session:
             try:
                 profile = DataRepository.get_student_profile(session)
-                cur_roll = (profile.get("roll_no") or "").lower() if profile else ""
+                cur_roll = re.sub(r"[\s\-._]+", "", (profile.get("roll_no") or "").lower()) if profile else ""
                 cur_name = (profile.get("full_name") or "").lower() if profile else ""
-                cur_id = (session.student_id or "").lower()
+                cur_id = re.sub(r"[\s\-._]+", "", (session.student_id or "").lower())
 
-                # 1. Check for any university roll number (Vignan: 251fa04e69, 251fa04131, etc.; Standard: 24cse001, etc.)
-                roll_matches = re.findall(r"\b(?:2[0-9]{2}[a-z]{1,4}[0-9a-z]{3,7}|\d{2}[a-z]{2,5}\d{3,4})\b", q_lower)
-                for r in roll_matches:
+                # 1. Roll number detection (contiguous OR spaced/hyphenated/dotted variants like "24 cse 002", "251-FA-04E13")
+                roll_regexes = [
+                    r"\b(?:2[0-9]{2}[a-z]{1,4}[0-9a-z]{3,7}|\d{2}[a-z]{2,5}\d{3,4})\b",
+                    r"\b(?:2[0-9]{2}[\s\-._]+[a-z]{1,4}[\s\-._]+[0-9a-z]{2,7}(?:[\s\-._]*[0-9a-z]{1,4})?|\d{2}[\s\-._]+[a-z]{2,5}[\s\-._]+\d{3,4})\b",
+                ]
+                for rx in roll_regexes:
+                    for r in re.findall(rx, q_norm):
+                        r_compact = re.sub(r"[\s\-._]+", "", r)
+                        if len(r_compact) >= 7 and r_compact != cur_roll and r_compact != cur_id:
+                            return True
+
+                # Also catch concatenated roll no without word boundaries inside punctuation/noise
+                q_compact = re.sub(r"[\s\-._]+", "", q_norm)
+                for r in re.findall(r"(?:2[0-9]{2}(?:fa|cse|ece|eee|it|ai|aiml)[0-9a-z]{3,6}|2[0-9](?:cse|ece|eee|it|ai|aiml)\d{3})", q_compact):
                     if r != cur_roll and r != cur_id:
                         return True
 
                 # 2. Check for queries explicitly targeting another person's academic records
                 # e.g., "what is the attendance of ayush kumar?", "marks of rahul", "ayush's cgpa"
-                m_target = re.search(r"\b(?:attendance|marks|cgpa|gpa|grades?|fee|fees|hall\s*ticket|admit\s*card|schedule|timetable|profile|records?)\s+(?:of|for)\s+([a-z0-9\s.'-]+?)(?:\?|$|\.|,|\s+and|\s+or)", q_lower)
+                m_target = re.search(r"\b(?:attendance|marks|cgpa|gpa|grades?|fee|fees|hall\s*ticket|admit\s*card|schedule|timetable|profile|records?)\s+(?:of|for)\s+([a-z0-9\s.'-]+?)(?:\?|$|\.|,|\s+and|\s+or)", q_norm)
                 if not m_target:
-                    m_target = re.search(r"\b([a-z0-9\s.'-]+?)(?:'s|s)\s+(?:attendance|marks|cgpa|gpa|grades?|fee|fees|profile|records?)\b", q_lower)
+                    m_target = re.search(r"\b([a-z0-9\s.'-]+?)(?:'s|s)\s+(?:attendance|marks|cgpa|gpa|grades?|fee|fees|profile|records?)\b", q_norm)
 
                 if m_target:
                     target = m_target.group(1).strip()
@@ -2469,7 +2546,7 @@ class NLUEngine:
                     if target not in self_words and not any(s in target for s in subject_words) and not any(t in target for t in temporal_words):
                         cur_parts = set(cur_name.split())
                         target_parts = set(target.split())
-                        if not target_parts.issubset(cur_parts) and target != cur_name and target != cur_roll:
+                        if not target_parts.issubset(cur_parts) and target != cur_name and re.sub(r"[\s\-._]+", "", target) != cur_roll:
                             return True
 
                 # 3. Check for specific other student names
@@ -2478,10 +2555,10 @@ class NLUEngine:
                     "asha reddy", "asha's", " asha ",
                     "rohan varma", "rohan verma", "rahul verma", "rohan's", "rahul's", " rohan ", " rahul ",
                     "ajay kumar", "charugundla",
-                    "bode vedesh", "deekshitha", "akhila", "yerramsetti"
+                    "bode vedesh", "deekshitha", "akhila", "yerramsetti", "aman kumar"
                 ]
                 for name in other_student_names:
-                    if name in q_lower and name.strip() not in cur_name:
+                    if name in f" {q_norm} " and name.strip() not in cur_name:
                         return True
             except Exception:
                 pass

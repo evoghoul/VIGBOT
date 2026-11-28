@@ -112,18 +112,19 @@ async def submit_message_feedback(
 ):
     session = DatabaseSession(student_id=current_student["student_id"], user_id=current_student["user_id"])
 
+    # Enforce strict RLAC ownership on conversation before recording or auditing feedback
+    conv = DataRepository.get_conversation(session, conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
     # 1. Record feedback in database
-    feedback_record = None
-    try:
-        feedback_record = DataRepository.record_message_feedback(
-            session=session,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            rating=fb.rating,
-            comment=fb.comment
-        )
-    except Exception as e:
-        logger.warning(f"Could not record feedback in DB: {e}")
+    feedback_record = DataRepository.record_message_feedback(
+        session=session,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        rating=fb.rating,
+        comment=fb.comment
+    )
 
     saved_for_training = False
 
@@ -178,7 +179,7 @@ async def submit_message_feedback(
             student_comment=fb.comment,
             history=history
         )
-        logger.info(f"Scheduled background Gemini audit for disliked turn {message_id} (Query: '{student_query[:40]}...')")
+        logger.info("Scheduled background feedback audit for message_id=%s", message_id)
 
         return MessageFeedbackResponse(
             status="success",

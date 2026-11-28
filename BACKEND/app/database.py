@@ -345,22 +345,17 @@ class DataRepository:
             return None
         if hasattr(session, "_resolved_id") and getattr(session, "_resolved_id", None):
             return session._resolved_id
+        candidate = session.student_id.strip()
+        uid = (getattr(session, "user_id", None) or "").strip()
         res = DataRepository._execute_query(
-            "SELECT student_id FROM students WHERE student_id = ? OR roll_no = ? LIMIT 1",
-            (session.student_id, session.student_id)
+            "SELECT student_id FROM students WHERE student_id = ? OR user_id = ? OR user_id = ? OR LOWER(roll_no) = LOWER(?) LIMIT 1",
+            (candidate, candidate, uid or candidate, candidate)
         )
         if res:
             resolved = res[0]["student_id"]
             session._resolved_id = resolved
             return resolved
-        # Fallback to an existing student in the DB so foreign key constraints are not violated in mock/test sessions
-        all_s = DataRepository._execute_query("SELECT student_id FROM students LIMIT 1")
-        if all_s:
-            resolved = all_s[0]["student_id"]
-            session._resolved_id = resolved
-            return resolved
-        session._resolved_id = session.student_id
-        return session.student_id
+        return None
 
     @staticmethod
     def get_student_by_username(username: str) -> Optional[Dict[str, Any]]:
@@ -453,6 +448,8 @@ class DataRepository:
     @staticmethod
     def get_attendance(session: DatabaseSession, subject_query: Optional[str] = None) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return []
         query = "SELECT * FROM attendance WHERE student_id = ?"
         params = [sid]
         if subject_query:
@@ -464,6 +461,8 @@ class DataRepository:
     @staticmethod
     def get_timetable(session: DatabaseSession, day: Optional[str] = None) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return []
         query = "SELECT * FROM timetable WHERE student_id = ?"
         params = [sid]
         if day:
@@ -474,6 +473,8 @@ class DataRepository:
     @staticmethod
     def get_marks(session: DatabaseSession, subject_query: Optional[str] = None) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return []
         query = "SELECT * FROM marks WHERE student_id = ?"
         params = [sid]
         if subject_query:
@@ -485,17 +486,23 @@ class DataRepository:
     @staticmethod
     def get_exams(session: DatabaseSession) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return []
         return DataRepository._execute_query("SELECT * FROM exams WHERE student_id = ?", (sid,))
 
     @staticmethod
     def get_fees(session: DatabaseSession) -> Optional[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return None
         res = DataRepository._execute_query("SELECT * FROM fees WHERE student_id = ?", (sid,))
         return res[0] if res else None
 
     @staticmethod
     def get_library_lended_books(session: DatabaseSession) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return []
         try:
             return DataRepository._execute_query("SELECT * FROM library_lended_books WHERE student_id = ?", (sid,))
         except Exception:
@@ -504,6 +511,9 @@ class DataRepository:
 
     @staticmethod
     def get_curriculum(session: DatabaseSession) -> Optional[Dict[str, Any]]:
+        sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return None
         res = DataRepository._execute_query("SELECT * FROM curriculum LIMIT 1")
         if res:
             data = res[0]
@@ -605,11 +615,16 @@ class DataRepository:
 
     @staticmethod
     def list_conversations(session: DatabaseSession) -> List[Dict[str, Any]]:
-        return DataRepository._execute_query("SELECT * FROM conversations WHERE student_id = ? ORDER BY updated_at DESC", (session.student_id,))
+        sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return []
+        return DataRepository._execute_query("SELECT * FROM conversations WHERE student_id = ? ORDER BY updated_at DESC", (sid,))
 
     @staticmethod
     def get_conversation(session: DatabaseSession, conversation_id: str) -> Optional[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return None
         res = DataRepository._execute_query("SELECT * FROM conversations WHERE conversation_id = ? AND student_id = ?", (conversation_id, sid))
         if res:
             data = res[0]
@@ -623,6 +638,8 @@ class DataRepository:
     def update_conversation_context(session: DatabaseSession, conversation_id: str, context_data: Dict[str, Any]) -> None:
         """Persist conversation memory while enforcing the authenticated student boundary."""
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            raise PermissionError("Access denied: invalid student session.")
         DataRepository._execute_insert(
             "UPDATE conversations SET context_data = ?, updated_at = ? WHERE conversation_id = ? AND student_id = ?",
             (json.dumps(context_data), datetime.datetime.now(datetime.timezone.utc).isoformat(), conversation_id, sid)
@@ -630,9 +647,11 @@ class DataRepository:
 
     @staticmethod
     def create_conversation(session: DatabaseSession, title: str) -> Dict[str, Any]:
+        sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            raise PermissionError("Access denied: invalid student session.")
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        sid = DataRepository._resolve_student_id(session)
         query = "INSERT INTO conversations (conversation_id, student_id, title, status, context_data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
         DataRepository._execute_insert(query, (conv_id, sid, title or "New Conversation", "ACTIVE", "{}", now, now))
         return DataRepository.get_conversation(session, conv_id)
@@ -654,6 +673,9 @@ class DataRepository:
 
     @staticmethod
     def add_message(session: DatabaseSession, conversation_id: str, message_data: Dict[str, Any], verified: bool = False) -> Dict[str, Any]:
+        sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            raise PermissionError("Access denied: invalid student session.")
         if not verified:
             conv = DataRepository.get_conversation(session, conversation_id)
             if not conv:
@@ -667,19 +689,19 @@ class DataRepository:
         structured_card = json.dumps(card_obj) if card_obj else None
 
         query1 = "INSERT INTO messages (message_id, conversation_id, sender_role, content, category, source_agent, citations, structured_card, is_distress, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        query2 = "UPDATE conversations SET updated_at = ? WHERE conversation_id = ?"
+        query2 = "UPDATE conversations SET updated_at = ? WHERE conversation_id = ? AND student_id = ?"
 
         with get_db_connection() as conn:
             if isinstance(conn, sqlite3.Connection):
                 conn.execute(query1, (msg_id, conversation_id, message_data.get("sender_role", "STUDENT"), message_data.get("content"), message_data.get("category"), message_data.get("source_agent", "VIGBOT"), citations, structured_card, 1 if message_data.get("is_distress") else 0, now))
-                conn.execute(query2, (now, conversation_id))
+                conn.execute(query2, (now, conversation_id, sid))
                 conn.commit()
             else:
                 q1_pg = query1.replace("?", "%s")
                 q2_pg = query2.replace("?", "%s")
                 with conn.cursor() as cur:
                     cur.execute(q1_pg, (msg_id, conversation_id, message_data.get("sender_role", "STUDENT"), message_data.get("content"), message_data.get("category"), message_data.get("source_agent", "VIGBOT"), citations, structured_card, 1 if message_data.get("is_distress") else 0, now))
-                    cur.execute(q2_pg, (now, conversation_id))
+                    cur.execute(q2_pg, (now, conversation_id, sid))
                 conn.commit()
 
         return {
@@ -697,13 +719,14 @@ class DataRepository:
 
     @staticmethod
     def create_service_request(session: DatabaseSession, data: Dict[str, Any]) -> Dict[str, Any]:
+        sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            raise PermissionError("Access denied: invalid student session.")
         req_id = f"sr-{uuid.uuid4().hex[:8]}"
-        count_res = DataRepository._execute_query("SELECT COUNT(*) as c FROM service_requests")
-        req_no = f"SR-2026-{(count_res[0]['c'] + 1):04d}"
+        req_no = f"SR-2026-{uuid.uuid4().hex[:6].upper()}"
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         sla = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
 
-        sid = DataRepository._resolve_student_id(session)
         query = "INSERT INTO service_requests (service_request_id, request_no, student_id, category, title, description, priority, status, assigned_office, sla_due_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         DataRepository._execute_insert(query, (req_id, req_no, sid, data["category"], data["title"], data["description"], data.get("priority", "NORMAL"), "SUBMITTED", "Registrar Student Affairs", sla, now, now))
 
@@ -713,11 +736,15 @@ class DataRepository:
     @staticmethod
     def list_service_requests(session: DatabaseSession) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            return []
         return DataRepository._execute_query("SELECT * FROM service_requests WHERE student_id = ?", (sid,))
 
     @staticmethod
     def create_club_application(session: DatabaseSession, club_id: str, student_name: str) -> Dict[str, Any]:
         sid = DataRepository._resolve_student_id(session)
+        if not sid:
+            raise PermissionError("Access denied: invalid student session.")
         # Check if already applied to avoid duplicate entry
         existing = DataRepository._execute_query(
             "SELECT * FROM studentlife_club_application WHERE student_id = ? AND club_id = ? LIMIT 1",

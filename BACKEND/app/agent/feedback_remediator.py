@@ -248,7 +248,7 @@ Respond ONLY with valid JSON (no markdown formatting, no code blocks) matching t
         If intent and output mismatched, creates and persists a learned query remediation.
         """
         try:
-            logger.info(f"[FeedbackRemediator] Evaluating negative feedback {feedback_id} for query: '{user_query}'")
+            logger.info("[FeedbackRemediator] Evaluating negative feedback %s", feedback_id)
             audit_result = cls.call_gemini_audit_engine(
                 user_query=user_query,
                 bot_output=bot_output,
@@ -398,24 +398,23 @@ Respond ONLY with valid JSON (no markdown formatting, no code blocks) matching t
         - If query asks for unknown/missing information: flags data_missing_in_db=True to alert Nodal Officer.
         """
         q_clean = user_query.strip().lower()
-        from app.agent.tool_registry import ToolRegistry
+        from app.agent.tool_registry import CampusGraphService
 
         # 1. Check if user asked for known campus landmarks
-        known_aliases = list(ToolRegistry.CAMPUS_ALIASES.keys())
-        matched_alias = next((a for a in known_aliases if a in q_clean), None)
-        if matched_alias and any(k in q_clean for k in ["where", "direction", "how to reach", "locate", "block", "canteen", "library", "hostel", "hall"]):
+        node_id = CampusGraphService.resolve_node_id(q_clean)
+        if node_id and any(k in q_clean for k in ["where", "direction", "how to reach", "locate", "block", "canteen", "library", "hostel", "hall"]):
             return {
                 "mismatch_detected": True,
-                "mismatch_reason": f"Disliked response lacked accurate spatial directions for {matched_alias.upper()}. Remediated to Dijkstra campus navigation tool.",
+                "mismatch_reason": f"Disliked response lacked accurate spatial directions for {node_id}. Remediated to Dijkstra campus navigation tool.",
                 "remediation_needed": True,
                 "data_missing_in_db": False,
                 "missing_data_description": None,
                 "intended_intent": "CAMPUS_DIRECTIONS",
-                "target_entity": matched_alias.upper(),
-                "trigger_patterns": [q_clean, f"where is {matched_alias}", f"directions to {matched_alias}"],
+                "target_entity": node_id,
+                "trigger_patterns": [q_clean],
                 "routing_action": "TOOL:get_campus_location_and_navigation",
                 "remediation_type": "TOOL_ROUTING",
-                "grounded_response_template": f"Use get_campus_location_and_navigation({matched_alias})",
+                "grounded_response_template": f"Use get_campus_location_and_navigation({node_id})",
                 "suggested_follow_ups": ["View campus map", "Show landmarks"]
             }
 

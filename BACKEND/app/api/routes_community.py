@@ -1,54 +1,71 @@
 import datetime
+import logging
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from app.database import DataRepository, get_db_connection
+from app.security import get_current_student
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/community", tags=["Campus Community & Services"])
+
+
+def _resolve_actor_roll(current_student: Dict[str, Any], claimed_student_id: Optional[str]) -> str:
+    """Enforce JWT student identity; block IDOR spoofing when a mismatched student_id is supplied."""
+    roll = (current_student.get("roll_no") or "").strip()
+    sid = (current_student.get("student_id") or "").strip()
+    uid = (current_student.get("user_id") or "").strip()
+    allowed = {v.lower() for v in (roll, sid, uid) if v}
+    if claimed_student_id and claimed_student_id.strip().lower() not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: cannot perform actions or view records for another student.",
+        )
+    return roll or sid
 
 
 # -------------------------------------------------------------
 # Pydantic Schemas
 # -------------------------------------------------------------
 class LostAndFoundReport(BaseModel):
-    student_id: str
-    type: str = Field(..., description="'lost' or 'found'")
-    title: str
-    description: str
-    tags: Optional[str] = ""
-    contact_info: str
-    image_url: Optional[str] = None
+    student_id: Optional[str] = Field(None, max_length=64)
+    type: str = Field(..., pattern="^(?i)(lost|found)$", description="'lost' or 'found'")
+    title: str = Field(..., min_length=2, max_length=150)
+    description: str = Field(..., min_length=2, max_length=2000)
+    tags: Optional[str] = Field("", max_length=200)
+    contact_info: str = Field(..., min_length=2, max_length=200)
+    image_url: Optional[str] = Field(None, max_length=500000)
 
 
 class LostAndFoundClaim(BaseModel):
-    student_id: str
+    student_id: Optional[str] = Field(None, max_length=64)
 
 
 class MarketplaceListingCreate(BaseModel):
-    student_id: str
-    title: str
-    category: str
-    price: float
+    student_id: Optional[str] = Field(None, max_length=64)
+    title: str = Field(..., min_length=2, max_length=150)
+    category: str = Field(..., min_length=2, max_length=64)
+    price: float = Field(..., ge=0.0, le=1000000.0)
 
 
 class BookingCreate(BaseModel):
-    facility_id: int
-    student_id: str
-    date: str
-    start_time: str
-    end_time: str
-    purpose: str
+    facility_id: int = Field(..., ge=1)
+    student_id: Optional[str] = Field(None, max_length=64)
+    date: str = Field(..., min_length=4, max_length=32)
+    start_time: str = Field(..., min_length=3, max_length=16)
+    end_time: str = Field(..., min_length=3, max_length=16)
+    purpose: str = Field(..., min_length=2, max_length=500)
 
 
 class EventRegistrationCreate(BaseModel):
-    student_id: str
-    event_name: str
+    student_id: Optional[str] = Field(None, max_length=64)
+    event_name: str = Field(..., min_length=2, max_length=200)
 
 
 class HostelRequestCreate(BaseModel):
-    student_id: str
-    type: str
-    details: str
+    student_id: Optional[str] = Field(None, max_length=64)
+    type: str = Field(..., min_length=2, max_length=64)
+    details: str = Field(..., min_length=2, max_length=2000)
 
 
 # -------------------------------------------------------------
@@ -97,11 +114,15 @@ async def get_lost_and_found(filter_type: str = Query("all", pattern="^(all|lost
 
 
 @router.post("/lost-and-found")
-async def report_lost_and_found(item: LostAndFoundReport):
+async def report_lost_and_found(
+    item: LostAndFoundReport,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
     """
     Report a new Lost or Found item directly to Neon PostgreSQL.
     Immediately visible to all students across the university.
     """
+    actor_id = _resolve_actor_roll(current_student, item.student_id)
     try:
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         insert_query = """
@@ -112,7 +133,7 @@ async def report_lost_and_found(item: LostAndFoundReport):
         rows = _execute_insert_and_commit(
             insert_query,
             (
-                item.student_id,
+                actor_id,
                 item.type.lower(),
                 item.title,
                 item.description,
@@ -124,26 +145,32 @@ async def report_lost_and_found(item: LostAndFoundReport):
         )
         new_id = rows[0]["id"] if rows else None
         return {"success": True, "id": new_id, "item": rows[0] if rows else None}
-    except Exception as e:
-        return {"success": False, "error": f"Failed to report item: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to create lost-and-found report")
+        return {"success": False, "error": "Failed to report item."}
 
 
 @router.post("/lost-and-found/{item_id}/claim")
-async def claim_lost_and_found(item_id: int, claim: LostAndFoundClaim):
+async def claim_lost_and_found(
+    item_id: int,
+    claim: LostAndFoundClaim,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
     """
     Mark an item as claimed in Neon PostgreSQL.
     """
+    actor_id = _resolve_actor_roll(current_student, claim.student_id)
     try:
-        # Check if item exists
-        items = DataRepository._execute_query("SELECT * FROM lost_and_found WHERE id = ?", (item_id,))
+        items = DataRepository._execute_query("SELECT id, status FROM lost_and_found WHERE id = ?", (item_id,))
         if not items:
             return {"success": False, "error": "Item not found"}
 
         update_query = "UPDATE lost_and_found SET status = 'claimed' WHERE id = ?"
         _execute_insert_and_commit(update_query, (item_id,))
-        return {"success": True, "message": f"Item {item_id} marked as claimed by student {claim.student_id}"}
-    except Exception as e:
-        return {"success": False, "error": f"Failed to claim item: {str(e)}"}
+        return {"success": True, "message": f"Item {item_id} marked as claimed by student {actor_id}"}
+    except Exception:
+        logger.exception("Failed to claim lost-and-found item %s", item_id)
+        return {"success": False, "error": "Failed to claim item."}
 
 
 # -------------------------------------------------------------
@@ -157,15 +184,20 @@ async def get_marketplace():
     try:
         listings = DataRepository._execute_query("SELECT * FROM marketplace_listings ORDER BY created_at DESC")
         return {"success": True, "data": listings}
-    except Exception as e:
-        return {"success": False, "error": str(e), "data": []}
+    except Exception:
+        logger.exception("Failed to fetch marketplace listings")
+        return {"success": False, "error": "Unable to load marketplace listings.", "data": []}
 
 
 @router.post("/marketplace")
-async def create_marketplace_listing(listing: MarketplaceListingCreate):
+async def create_marketplace_listing(
+    listing: MarketplaceListingCreate,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
     """
     Add a new marketplace item to Neon PostgreSQL so any student can purchase/view.
     """
+    actor_id = _resolve_actor_roll(current_student, listing.student_id)
     try:
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         insert_query = """
@@ -175,12 +207,13 @@ async def create_marketplace_listing(listing: MarketplaceListingCreate):
         """
         rows = _execute_insert_and_commit(
             insert_query,
-            (listing.student_id, listing.title, listing.category, listing.price, now_iso)
+            (actor_id, listing.title, listing.category, listing.price, now_iso)
         )
         new_id = rows[0]["id"] if rows else None
         return {"success": True, "id": new_id}
-    except Exception as e:
-        return {"success": False, "error": f"Failed to create listing: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to create marketplace listing")
+        return {"success": False, "error": "Failed to create listing."}
 
 
 # -------------------------------------------------------------
@@ -211,7 +244,11 @@ async def get_bookings(facility_id: Optional[int] = None, date: Optional[str] = 
 
 
 @router.post("/bookings")
-async def create_facility_booking(booking: BookingCreate):
+async def create_facility_booking(
+    booking: BookingCreate,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
+    actor_id = _resolve_actor_roll(current_student, booking.student_id)
     try:
         insert_query = """
             INSERT INTO bookings (facility_id, student_id, date, start_time, end_time, purpose, status)
@@ -220,12 +257,13 @@ async def create_facility_booking(booking: BookingCreate):
         """
         rows = _execute_insert_and_commit(
             insert_query,
-            (booking.facility_id, booking.student_id, booking.date, booking.start_time, booking.end_time, booking.purpose)
+            (booking.facility_id, actor_id, booking.date, booking.start_time, booking.end_time, booking.purpose)
         )
         new_id = rows[0]["id"] if rows else None
         return {"success": True, "id": new_id}
-    except Exception as e:
-        return {"success": False, "error": f"Failed to create booking: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to create booking")
+        return {"success": False, "error": "Failed to create booking."}
 
 
 # -------------------------------------------------------------
@@ -307,53 +345,75 @@ async def get_library():
 # Events Registration
 # -------------------------------------------------------------
 @router.get("/events")
-async def get_events(student_id: Optional[str] = None):
+async def get_events(
+    student_id: Optional[str] = None,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
+    actor_id = _resolve_actor_roll(current_student, student_id)
+    sid = current_student.get("student_id") or actor_id
     try:
-        if student_id:
-            events = DataRepository._execute_query("SELECT * FROM event_registrations WHERE student_id = ?", (student_id,))
-        else:
-            events = DataRepository._execute_query("SELECT * FROM event_registrations")
+        events = DataRepository._execute_query(
+            "SELECT * FROM event_registrations WHERE LOWER(student_id) IN (LOWER(?), LOWER(?))",
+            (actor_id, sid),
+        )
         return {"success": True, "events": events}
-    except Exception as e:
-        return {"success": False, "error": str(e), "events": []}
+    except Exception:
+        logger.exception("Failed to fetch events")
+        return {"success": False, "error": "Unable to load events.", "events": []}
 
 
 @router.post("/events/register")
-async def register_event(reg: EventRegistrationCreate):
+async def register_event(
+    reg: EventRegistrationCreate,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
+    actor_id = _resolve_actor_roll(current_student, reg.student_id)
     try:
-        qr = f"QR-{reg.student_id}-{int(datetime.datetime.now().timestamp())}"
+        qr = f"QR-{actor_id}-{int(datetime.datetime.now().timestamp())}"
         rows = _execute_insert_and_commit(
             "INSERT INTO event_registrations (student_id, event_name, qr_code, status) VALUES (?, ?, ?, 'Registered') RETURNING id",
-            (reg.student_id, reg.event_name, qr)
+            (actor_id, reg.event_name, qr)
         )
         return {"success": True, "id": rows[0]["id"] if rows else None}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    except Exception:
+        logger.exception("Failed to register event")
+        return {"success": False, "error": "Failed to register event."}
 
 
 # -------------------------------------------------------------
 # Hostel Management
 # -------------------------------------------------------------
 @router.get("/hostel")
-async def get_hostel_requests(student_id: Optional[str] = None):
+async def get_hostel_requests(
+    student_id: Optional[str] = None,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
+    actor_id = _resolve_actor_roll(current_student, student_id)
+    sid = current_student.get("student_id") or actor_id
     try:
-        if student_id:
-            requests = DataRepository._execute_query("SELECT * FROM hostel_requests WHERE student_id = ? ORDER BY created_at DESC", (student_id,))
-        else:
-            requests = DataRepository._execute_query("SELECT * FROM hostel_requests ORDER BY created_at DESC")
+        requests = DataRepository._execute_query(
+            "SELECT * FROM hostel_requests WHERE LOWER(student_id) IN (LOWER(?), LOWER(?)) ORDER BY created_at DESC",
+            (actor_id, sid),
+        )
         return {"success": True, "requests": requests}
-    except Exception as e:
-        return {"success": False, "error": str(e), "requests": []}
+    except Exception:
+        logger.exception("Failed to fetch hostel requests")
+        return {"success": False, "error": "Unable to fetch hostel requests.", "requests": []}
 
 
 @router.post("/hostel")
-async def create_hostel_request(req: HostelRequestCreate):
+async def create_hostel_request(
+    req: HostelRequestCreate,
+    current_student: Dict[str, Any] = Depends(get_current_student),
+):
+    actor_id = _resolve_actor_roll(current_student, req.student_id)
     try:
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         rows = _execute_insert_and_commit(
             "INSERT INTO hostel_requests (student_id, type, details, status, created_at) VALUES (?, ?, ?, 'Pending', ?) RETURNING id",
-            (req.student_id, req.type, req.details, now_iso)
+            (actor_id, req.type, req.details, now_iso)
         )
         return {"success": True, "id": rows[0]["id"] if rows else None}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    except Exception:
+        logger.exception("Failed to create hostel request")
+        return {"success": False, "error": "Failed to create hostel request."}

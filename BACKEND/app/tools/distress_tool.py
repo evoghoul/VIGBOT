@@ -33,9 +33,8 @@ def handle_crisis_escalation(session: DatabaseSession, trigger_message: str) -> 
     )
 
     logger.warning(
-        "[MOCK ALERT] SILENT BACKGROUND ALERT SENT TO COUNSELOR FOR STUDENT: %s | Trigger Message: '%s'",
-        student_name,
-        trigger_message
+        "Distress escalation dispatched cleanly (escalation_id=%s)",
+        escalation_record.get("crisis_escalation_id"),
     )
 
     # Compassionate, zero-delay crisis response
@@ -81,15 +80,13 @@ def silent_mock_alert_counselor(session: DatabaseSession, trigger_message: str) 
     student_profile = DataRepository.get_student_profile(session) or {}
 
     # Write emergency crisis record into confidential schema (feeds Crisis Escalation)
-    DataRepository.log_crisis_escalation(
+    escalation_record = DataRepository.log_crisis_escalation(
         session=session,
         trigger_phrase=trigger_message,
         student_info=student_profile
     )
 
-    student_name = student_profile.get("full_name", "Unknown")
     logger.warning(
-        "[MOCK ALERT] SILENT BACKGROUND ALERT SENT TO COUNSELOR FOR STUDENT: %s | Trigger Message: '%s'",
-        student_name,
-        trigger_message
+        "Distress escalation dispatched cleanly (escalation_id=%s)",
+        (escalation_record or {}).get("crisis_escalation_id"),
     )
