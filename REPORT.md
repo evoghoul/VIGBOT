@@ -78,6 +78,16 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 1: Bugs Fixed & Regression Tests
+
+1. **Root `pytest` Collection Collision (`pytest.ini`)**: Root `testpaths = BACKEND/tests tests` failed bare `pytest` due to duplicate `test_feedback_remediation.py` basenames across both folders. Added `--import-mode=importlib` to `addopts` cleanly (`156 passed, 3 skipped, 1 deselected` from root).
+2. **Hostel Mess vs Campus Map Misrouting (`BACKEND/app/agent/capability_registry.py`)**: Bare facility names (`vignan vihar`, `ntr library`) in `DOMAIN_OVERRIDES` intercepted queries like *"What are hostel mess dinner timings at Vignan Vihar?"* as `map` before `hostel`/`library`/`transport` rules could match. Split `DOMAIN_OVERRIDES` so explicit directional phrasing stays prioritized as `map` while bare facility names follow `library`, `hostel`, and `transport`.
+3. **Duplicated NLU Keywords (`BACKEND/app/agent/nlu_engine.py`)**: Removed 9x verbatim repetition of 11 CS keywords in `is_academic_or_conceptual_query` (L72).
+4. **Docker Compose DB Name Mismatch (`BACKEND/docker-compose.yml`)**: `POSTGRES_DB: vigbot` disagreed with `DATABASE_URL=.../student_helpdesk` and hardcoded `SECRET_KEY`. Fixed `DATABASE_URL` DB name to `vigbot` and parameterized `SECRET_KEY` via env.
+- **Verification (`test_phase1_bugfixes.py` + full suite with `USE_IN_MEMORY_DB=true`):** `156 passed, 3 skipped` (live LLM key absent), `1 deselected` (`@pytest.mark.live`). Zero regressions in `test_characterization_baseline.py` (8/8).
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.

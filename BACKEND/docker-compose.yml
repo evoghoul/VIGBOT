@@ -27,13 +27,13 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql://postgres:postgrespassword@db:5432/student_helpdesk
+      - DATABASE_URL=postgresql://postgres:postgrespassword@db:5432/vigbot
       - LLM_PROVIDER=cloud
       - LLM_API_KEY=${LLM_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.7-flash}
-      - SECRET_KEY=production-secret-key-vigbot
+      - SECRET_KEY=${SECRET_KEY:-dev-local-secret-change-in-production}
       - FRONTEND_ORIGINS=["http://localhost:3000","http://127.0.0.1:3000"]
     depends_on:
       db:
