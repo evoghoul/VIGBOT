@@ -323,9 +323,10 @@ async def get_cognitive_remediations():
         remediations = DataRepository.get_all_learned_remediations()
         feedback_rows = DataRepository._execute_query("SELECT * FROM message_feedback ORDER BY created_at DESC LIMIT 100")
 
-        active_count = sum(1 for r in remediations if r.get("status") == "ACTIVE")
+        active_count = sum(1 for r in remediations if r.get("status") == "ACTIVE" and not r.get("is_expired"))
         policy_count = sum(1 for r in remediations if r.get("status") == "POLICY_PROTECTED")
         inactive_count = sum(1 for r in remediations if r.get("status") == "INACTIVE")
+        pending_approval_count = sum(1 for r in remediations if r.get("status") == "PENDING_APPROVAL")
         pending_nodal_count = sum(1 for r in remediations if r.get("status") == "PENDING_NODAL_INPUT" or r.get("data_missing_in_db"))
 
         return {
@@ -335,14 +336,15 @@ async def get_cognitive_remediations():
                 "active_rules": active_count,
                 "policy_protected": policy_count,
                 "inactive_rules": inactive_count,
+                "pending_approval": pending_approval_count,
                 "pending_nodal_input": pending_nodal_count,
                 "raw_feedback_count": len(feedback_rows)
             },
             "remediations": remediations,
             "recent_feedback": feedback_rows
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to fetch remediations: {str(e)}"}
+    except Exception:
+        return {"success": False, "error": "Failed to fetch remediations."}
 
 
 class ProvideOfficialDataRequest(BaseModel):
@@ -360,6 +362,8 @@ async def provide_remediation_official_data(remediation_id: str, req: ProvideOff
             return {"success": False, "error": "Official information cannot be empty."}
 
         success = DataRepository.submit_nodal_remediation_input(remediation_id, req.official_information.strip())
+        if not success:
+            return {"success": False, "error": "Remediation rule not found."}
         from app.agent.feedback_remediator import FeedbackRemediationService
         FeedbackRemediationService._cache_active_remediations = None
         return {
@@ -367,15 +371,17 @@ async def provide_remediation_official_data(remediation_id: str, req: ProvideOff
             "remediation_id": remediation_id,
             "message": "Official university data successfully recorded and rule activated in Neon DB. Gemini is now grounded with verified factual data for this query."
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to record official information: {str(e)}"}
+    except Exception:
+        return {"success": False, "error": "Failed to record official information."}
 
 
 @protected.patch("/remediations/{remediation_id}/status")
 async def update_remediation_status(remediation_id: str, req: RemediationStatusRequest):
-    """Toggles a learned remediation between ACTIVE and INACTIVE."""
+    """Updates a learned remediation status (e.g. ACTIVE, INACTIVE, PENDING_APPROVAL, REJECTED)."""
     try:
         success = DataRepository.update_remediation_status(remediation_id, req.status)
+        if not success:
+            return {"success": False, "error": "Remediation rule not found."}
         from app.agent.feedback_remediator import FeedbackRemediationService
         FeedbackRemediationService._cache_active_remediations = None
         return {
@@ -384,8 +390,10 @@ async def update_remediation_status(remediation_id: str, req: RemediationStatusR
             "status": req.status.upper(),
             "message": f"Remediation status updated to {req.status.upper()}."
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to update remediation status: {str(e)}"}
+    except ValueError as ve:
+        return {"success": False, "error": str(ve)}
+    except Exception:
+        return {"success": False, "error": "Failed to update remediation status."}
 
 
 @protected.delete("/remediations/{remediation_id}")
@@ -400,8 +408,8 @@ async def delete_remediation_rule(remediation_id: str):
             "remediation_id": remediation_id,
             "message": f"Remediation rule {remediation_id} permanently removed."
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to delete remediation rule: {str(e)}"}
+    except Exception:
+        return {"success": False, "error": "Failed to delete remediation rule."}
 
 
 # -------------------------------------------------------------

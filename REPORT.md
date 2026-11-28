@@ -118,6 +118,27 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 3: Learned-Remediation Loop Hardening
+
+### Security, Governance & Resilience Controls
+1. **Non-Override Safety & RLAC Boundaries (`feedback_remediator.py`, `nlu_engine.py`)**:
+   - `match_query` and `apply_remediation` now receive the authenticated `DatabaseSession` and unconditionally refuse (`None` / block) whenever `detect_distress`, explicit roll numbers, or `NLUEngine.is_prompt_injection_or_unauthorized_cross_student` match — ensuring learned rules can never supersede distress intervention or RLAC privacy enforcement.
+   - `evaluate_and_remediate` rejects distress turns, cross-student RLAC queries, XSS payloads, and prompt-injection/JSON-hijacking attempts inside disliked queries or comments before contacting Gemini.
+   - Enforced strict allowlists for `remediation_type` and `routing_action` (`get_campus_location_and_navigation`, `get_transport_summary`, `get_library_info`, `get_hostel_info`, `RULE:policy_enforcement`, `DIRECT_ANSWER`, `PENDING_OFFICIAL_INPUT`), rejecting any privileged/personal tool (`get_attendance`, `get_marks`, `get_cgpa`, `get_fees`, `create_service_request`, etc.).
+2. **Enhanced PII Sanitization (`feedback_remediator.py`, `routes_conversations.py`)**:
+   - Expanded `redact_pii_for_audit` to strip compact, hyphenated, and spaced roll numbers, emails, phone numbers, Bearer/JWT tokens, known student names (`known_names`), and heuristic self/third-party name disclosures while preserving campus entity nouns.
+   - Thumbs-down audits now ignore client-supplied `fb.messages`/`fb.response_text` whenever persisted conversation turns exist (falling back only with `verified_turn=False`, which always forces `PENDING_APPROVAL`).
+   - Thumbs-up `feedback_quarantine.jsonl` export no longer embeds `Student profile: <name>` in system messages and redacts both `messages` and `model_response`.
+3. **Scoping, Expiry, Approval Gate & Kill Switch (`config.py`, `database.py`, `routes_admin.py`)**:
+   - Added env toggles:
+     - `ENABLE_LEARNED_REMEDIATIONS` (default `true`): global kill switch that immediately disables audit rule creation and query interception when set to `false`.
+     - `REMEDIATION_REQUIRE_APPROVAL` (default `true` when `ENVIRONMENT=production`, `false` in non-production to avoid breaking existing dev workflows/tests): when enabled (or when `verified_turn=False`), new non-missing rules start as `PENDING_APPROVAL` and cannot affect live routing until a Nodal Officer activates them via `PATCH /api/v1/admin/remediations/{id}/status`.
+     - `REMEDIATION_DEFAULT_TTL_DAYS` (default `30`): embeds `scope`, `expires_at`, `approved_by`, and `approved_at` into stored rule payloads; `get_active_learned_remediations()` filters out expired rules automatically.
+4. **Gemini Outage & Schema Resilience (`feedback_remediator.py`)**:
+   - Switched audit engine authentication from `?key=` query param to `x-goog-api-key` HTTP header, delimited untrusted text inside `<untrusted_*>` tags, strictly validated returned JSON field types/lengths via `_validate_audit_schema`, and gracefully handled timeouts, HTTP errors, and malformed JSON via deterministic `local_fallback_audit`.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.

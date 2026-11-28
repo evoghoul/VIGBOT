@@ -23,6 +23,16 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT_PER_MIN: int = int(os.getenv("AUTH_RATE_LIMIT_PER_MIN", "60"))
     MAX_REQUEST_BODY_BYTES: int = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))
     MAX_CHAT_BODY_BYTES: int = int(os.getenv("MAX_CHAT_BODY_BYTES", "65536"))
+    # Learned feedback remediation governance switches
+    ENABLE_LEARNED_REMEDIATIONS: bool = os.getenv("ENABLE_LEARNED_REMEDIATIONS", "true").strip().lower() == "true"
+    REMEDIATION_REQUIRE_APPROVAL: bool = (
+        os.getenv(
+            "REMEDIATION_REQUIRE_APPROVAL",
+            "true" if os.getenv("ENVIRONMENT", "development").strip().lower() in ("production", "prod") else "false",
+        ).strip().lower()
+        == "true"
+    )
+    REMEDIATION_DEFAULT_TTL_DAYS: int = int(os.getenv("REMEDIATION_DEFAULT_TTL_DAYS", "30"))
     ADMIN_USERNAME: str = os.getenv("ADMIN_USERNAME", "admin")
     ADMIN_PASSWORD_HASH: str = os.getenv("ADMIN_PASSWORD_HASH", "")
 

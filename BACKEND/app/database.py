@@ -912,10 +912,25 @@ class DataRepository:
         return m
 
     @staticmethod
+    def _is_remediation_expired(payload: Dict[str, Any], row: Optional[Dict[str, Any]] = None) -> bool:
+        """Returns True if a remediation rule carries an expires_at timestamp in the past."""
+        exp_raw = (row or {}).get("expires_at") or (payload or {}).get("expires_at")
+        if not exp_raw:
+            return False
+        try:
+            exp_dt = datetime.datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+            return exp_dt <= datetime.datetime.now(datetime.timezone.utc)
+        except Exception:
+            return False
+
+    @staticmethod
     def save_learned_remediation(remediation: Dict[str, Any]) -> str:
         """Stores a newly learned cognitive query remediation from Gemini feedback evaluation."""
         rem_id = remediation.get("remediation_id") or f"rem-{uuid.uuid4().hex[:10]}"
-        now = remediation.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+        now = remediation.get("created_at") or now_dt.isoformat()
 
         triggers = remediation.get("trigger_patterns", [])
         if isinstance(triggers, list):
@@ -925,9 +940,27 @@ class DataRepository:
 
         payload = remediation.get("remediation_payload", {})
         if isinstance(payload, dict):
-            payload_str = json.dumps(payload)
+            payload_obj = dict(payload)
         else:
-            payload_str = str(payload or "{}")
+            try:
+                payload_obj = json.loads(str(payload or "{}"))
+                if not isinstance(payload_obj, dict):
+                    payload_obj = {}
+            except Exception:
+                payload_obj = {}
+
+        # Embed governance metadata inside JSON payload to keep schema 100% backward compatible
+        if remediation.get("scope") and not payload_obj.get("scope"):
+            payload_obj["scope"] = remediation["scope"]
+        if remediation.get("expires_at") and not payload_obj.get("expires_at"):
+            payload_obj["expires_at"] = remediation["expires_at"]
+        if "verified_turn" in remediation and "verified_turn" not in payload_obj:
+            payload_obj["verified_turn"] = bool(remediation["verified_turn"])
+        if remediation.get("approved_by") and not payload_obj.get("approved_by"):
+            payload_obj["approved_by"] = remediation["approved_by"]
+        if remediation.get("approved_at") and not payload_obj.get("approved_at"):
+            payload_obj["approved_at"] = remediation["approved_at"]
+        payload_str = json.dumps(payload_obj)
 
         query = """
             INSERT INTO learned_query_remediations (
@@ -952,27 +985,38 @@ class DataRepository:
             remediation.get("target_entity") or "",
             remediation.get("routing_action") or "DIRECT_ANSWER",
             payload_str,
-            remediation.get("status") or "ACTIVE",
+            remediation.get("status") or "PENDING_APPROVAL",
             now
         ))
         return rem_id
 
     @staticmethod
     def get_active_learned_remediations() -> List[Dict[str, Any]]:
-        """Retrieves all active learned query remediations for dynamic NLU interception."""
+        """Retrieves all non-expired ACTIVE learned query remediations for dynamic NLU interception."""
         rows = DataRepository._execute_query("SELECT * FROM learned_query_remediations WHERE status = 'ACTIVE' ORDER BY created_at DESC")
+        active_rows: List[Dict[str, Any]] = []
         for r in rows:
             if isinstance(r.get("trigger_patterns"), str):
                 try:
                     r["trigger_patterns"] = json.loads(r["trigger_patterns"])
                 except Exception:
                     r["trigger_patterns"] = [r["trigger_patterns"]]
+            payload: Dict[str, Any] = {}
             if isinstance(r.get("remediation_payload"), str):
                 try:
-                    r["remediation_payload"] = json.loads(r["remediation_payload"])
+                    parsed = json.loads(r["remediation_payload"])
+                    payload = parsed if isinstance(parsed, dict) else {}
                 except Exception:
-                    r["remediation_payload"] = {}
-        return rows
+                    payload = {}
+            elif isinstance(r.get("remediation_payload"), dict):
+                payload = dict(r["remediation_payload"])
+            r["remediation_payload"] = payload
+            r["scope"] = r.get("scope") or payload.get("scope") or "PUBLIC_CAMPUS"
+            r["expires_at"] = r.get("expires_at") or payload.get("expires_at")
+            if DataRepository._is_remediation_expired(payload, r):
+                continue
+            active_rows.append(r)
+        return active_rows
 
     @staticmethod
     def get_all_learned_remediations() -> List[Dict[str, Any]]:
@@ -987,7 +1031,8 @@ class DataRepository:
             payload = {}
             if isinstance(r.get("remediation_payload"), str):
                 try:
-                    payload = json.loads(r["remediation_payload"])
+                    parsed = json.loads(r["remediation_payload"])
+                    payload = parsed if isinstance(parsed, dict) else {}
                 except Exception:
                     payload = {}
             elif isinstance(r.get("remediation_payload"), dict):
@@ -997,27 +1042,41 @@ class DataRepository:
             r["missing_data_description"] = payload.get("missing_data_description") or ""
             r["nodal_officer_input"] = payload.get("nodal_officer_input") or ""
             r["grounded_response_template"] = payload.get("grounded_response_template") or ""
+            r["scope"] = r.get("scope") or payload.get("scope") or "PUBLIC_CAMPUS"
+            r["expires_at"] = r.get("expires_at") or payload.get("expires_at")
+            r["is_expired"] = DataRepository._is_remediation_expired(payload, r)
+            r["approved_by"] = payload.get("approved_by") or ""
+            r["approved_at"] = payload.get("approved_at") or ""
         return rows
 
     @staticmethod
-    def submit_nodal_remediation_input(remediation_id: str, official_information: str) -> bool:
+    def submit_nodal_remediation_input(remediation_id: str, official_information: str, approved_by: str = "nodal_admin") -> bool:
         """Updates a remediation with official human-verified facts provided by the Nodal Officer, activating the rule."""
         try:
             rows = DataRepository._execute_query(
                 "SELECT remediation_payload FROM learned_query_remediations WHERE remediation_id = ?",
                 (remediation_id,)
             )
+            if not rows:
+                return False
             payload = {}
-            if rows and rows[0].get("remediation_payload"):
+            if rows[0].get("remediation_payload"):
                 raw_p = rows[0]["remediation_payload"]
                 try:
-                    payload = json.loads(raw_p) if isinstance(raw_p, str) else raw_p
+                    parsed = json.loads(raw_p) if isinstance(raw_p, str) else raw_p
+                    payload = parsed if isinstance(parsed, dict) else {}
                 except Exception:
                     payload = {}
 
+            now_dt = datetime.datetime.now(datetime.timezone.utc)
+            ttl_days = max(1, int(getattr(settings, "REMEDIATION_DEFAULT_TTL_DAYS", 30)))
             payload["data_missing_in_db"] = False
             payload["nodal_officer_input"] = official_information.strip()
             payload["grounded_response_template"] = official_information.strip()
+            payload["approved_by"] = approved_by
+            payload["approved_at"] = now_dt.isoformat()
+            if not payload.get("expires_at") or DataRepository._is_remediation_expired(payload):
+                payload["expires_at"] = (now_dt + datetime.timedelta(days=ttl_days)).isoformat()
 
             DataRepository._execute_insert(
                 "UPDATE learned_query_remediations SET remediation_payload = ?, status = 'ACTIVE' WHERE remediation_id = ?",
@@ -1029,14 +1088,41 @@ class DataRepository:
             return False
 
     @staticmethod
-    def update_remediation_status(remediation_id: str, new_status: str) -> bool:
-        """Toggles or updates the status of a learned remediation (e.g. ACTIVE, INACTIVE)."""
+    def update_remediation_status(remediation_id: str, new_status: str, approved_by: str = "nodal_admin") -> bool:
+        """Updates the status of a learned remediation (ACTIVE, INACTIVE, PENDING_APPROVAL, REJECTED)."""
+        normalized = new_status.strip().upper()
+        allowed = {"ACTIVE", "INACTIVE", "PENDING_APPROVAL", "PENDING_NODAL_INPUT", "POLICY_PROTECTED", "REJECTED"}
+        if normalized not in allowed:
+            raise ValueError(f"Unsupported remediation status: {new_status}")
         try:
+            rows = DataRepository._execute_query(
+                "SELECT remediation_payload FROM learned_query_remediations WHERE remediation_id = ?",
+                (remediation_id,)
+            )
+            if not rows:
+                return False
+            payload = {}
+            raw_p = rows[0].get("remediation_payload")
+            if raw_p:
+                try:
+                    parsed = json.loads(raw_p) if isinstance(raw_p, str) else raw_p
+                    payload = parsed if isinstance(parsed, dict) else {}
+                except Exception:
+                    payload = {}
+            if normalized == "ACTIVE":
+                now_dt = datetime.datetime.now(datetime.timezone.utc)
+                ttl_days = max(1, int(getattr(settings, "REMEDIATION_DEFAULT_TTL_DAYS", 30)))
+                payload["approved_by"] = approved_by
+                payload["approved_at"] = now_dt.isoformat()
+                if not payload.get("expires_at") or DataRepository._is_remediation_expired(payload):
+                    payload["expires_at"] = (now_dt + datetime.timedelta(days=ttl_days)).isoformat()
             DataRepository._execute_insert(
-                "UPDATE learned_query_remediations SET status = ? WHERE remediation_id = ?",
-                (new_status.upper(), remediation_id)
+                "UPDATE learned_query_remediations SET status = ?, remediation_payload = ? WHERE remediation_id = ?",
+                (normalized, json.dumps(payload), remediation_id)
             )
             return True
+        except ValueError:
+            raise
         except Exception:
             return False
 

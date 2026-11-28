@@ -367,7 +367,7 @@ class NLUEngine:
 
         # ---------------- 0.05. LEARNED COGNITIVE REMEDIATIONS (Self-Improving Feedback Loop) ----------------
         from app.agent.feedback_remediator import FeedbackRemediationService
-        matched_rem = FeedbackRemediationService.match_query(q)
+        matched_rem = FeedbackRemediationService.match_query(q, session=session)
         if matched_rem is not None:
             logger.info("[NLUEngine] Intercepted query with learned remediation '%s' (intent: %s)",
                         matched_rem.get("remediation_id"), matched_rem.get("intended_intent"))

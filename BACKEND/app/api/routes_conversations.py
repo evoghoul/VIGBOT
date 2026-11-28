@@ -135,10 +135,13 @@ async def submit_message_feedback(
     except Exception as e:
         logger.warning(f"Could not fetch conversation messages: {e}")
 
-    assistant_response = fb.response_text or ""
+    assistant_response = ""
     student_query = ""
+    verified_turn = False
 
     if history:
+        # Always trust verified persisted conversation turns rather than client-supplied history
+        verified_turn = True
         target_idx = -1
         for idx, m in enumerate(history):
             if m.get("message_id") == message_id:
@@ -152,18 +155,23 @@ async def submit_message_feedback(
                     student_query = m.get("content", "")
                     break
         else:
-            if not assistant_response and history:
-                assistant_response = history[-1].get("content", "")
+            assistant_response = history[-1].get("content", "")
             for m in reversed(history):
                 if m.get("sender_role") == "STUDENT":
                     student_query = m.get("content", "")
                     break
     elif fb.messages:
-        for m in reversed(fb.messages):
+        # Unpersisted / synthetic client messages: never auto-activate any derived rule
+        verified_turn = False
+        for m in reversed(fb.messages[-10:]):
             if m.get("role") in ("user", "student") and not student_query:
-                student_query = m.get("content", "")
+                student_query = str(m.get("content", ""))[:1000]
             if m.get("role") in ("assistant", "bot") and not assistant_response:
-                assistant_response = m.get("content", "")
+                assistant_response = str(m.get("content", ""))[:2000]
+        if not assistant_response and fb.response_text:
+            assistant_response = fb.response_text[:2000]
+
+    known_names = [current_student.get("full_name")] if current_student.get("full_name") else None
 
     # 2. When rating is "down" (disliked): Trigger Gemini Background Auditor for Intent-Output Mismatch
     if fb.rating.lower() in ["down", "thumbs_down", "thumbsdown", "-1", "negative"]:
@@ -177,7 +185,9 @@ async def submit_message_feedback(
             user_query=student_query or "helpdesk inquiry",
             bot_output=assistant_response or "helpdesk response",
             student_comment=fb.comment,
-            history=history
+            history=history,
+            verified_turn=verified_turn,
+            known_names=known_names
         )
         logger.info("Scheduled background feedback audit for message_id=%s", message_id)
 
@@ -191,18 +201,14 @@ async def submit_message_feedback(
     # 3. When rating is "up" (thumbs up), store ONLY this specific conversation turn to train the local AI model
     if fb.rating.lower() in ["up", "thumbs_up", "thumbsup", "1", "positive"]:
         try:
-            history = DataRepository.get_conversation_messages(session, conversation_id)
-            student_profile = DataRepository.get_student_profile(session)
-            student_name = student_profile.get("full_name", "Student") if student_profile else "Student"
+            from app.agent.feedback_remediator import FeedbackRemediationService
 
             system_content = (
-                f"You are VIGBOT, an exceptionally intelligent, empathetic, and knowledgeable university AI assistant "
-                f"running locally with zero external API keys, grounded in official university records. "
-                f"Student profile: {student_name}."
+                "You are VIGBOT, a university helpdesk AI assistant grounded in official university records."
             )
 
             prompt_msgs = [{"role": "system", "content": system_content}]
-            assistant_response = fb.response_text or ""
+            assistant_response = ""
 
             if history:
                 target_idx = -1
@@ -220,36 +226,39 @@ async def submit_message_feedback(
                     for m in history[:-1]:
                         role = "user" if m.get("sender_role") == "STUDENT" else "assistant"
                         prompt_msgs.append({"role": role, "content": m.get("content", "")})
-                    if not assistant_response and history:
+                    if history:
                         assistant_response = history[-1].get("content", "")
             elif fb.messages:
-                for m in fb.messages:
-                    prompt_msgs.append({"role": m.get("role", "user"), "content": m.get("content", "")})
-                if not assistant_response and fb.messages and fb.messages[-1].get("role") == "assistant":
-                    assistant_response = fb.messages[-1].get("content", "")
+                for m in fb.messages[-10:]:
+                    prompt_msgs.append({"role": str(m.get("role", "user")), "content": str(m.get("content", ""))[:1500]})
+                if fb.messages and fb.messages[-1].get("role") == "assistant":
+                    assistant_response = str(fb.messages[-1].get("content", ""))[:2000]
+                elif fb.response_text:
+                    assistant_response = fb.response_text[:2000]
 
             if assistant_response:
+                import hashlib
+
                 if not prompt_msgs or prompt_msgs[-1].get("role") != "assistant":
                     prompt_msgs.append({"role": "assistant", "content": assistant_response})
-
-                import hashlib
-                import re
 
                 raw_sid = current_student.get("student_id") or "anonymous"
                 anonymized_sid = "stu_" + hashlib.sha256(raw_sid.encode()).hexdigest()[:10]
 
-                # Automated PII Scrubbing (Emails, Phones, Identity tokens)
                 scrubbed_msgs = []
                 for m in prompt_msgs:
                     role = m.get("role", "user")
-                    txt = m.get("content", "")
-                    txt = re.sub(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', '[REDACTED_EMAIL]', txt)
-                    txt = re.sub(r'(\+?91[-\s]?)?[6-9]\d{9}', '[REDACTED_PHONE]', txt)
+                    txt = FeedbackRemediationService.redact_pii_for_audit(
+                        m.get("content", ""), known_names=known_names
+                    )
                     scrubbed_msgs.append({"role": role, "content": txt})
+                scrubbed_response = FeedbackRemediationService.redact_pii_for_audit(
+                    assistant_response, known_names=known_names
+                )
 
                 quarantine_entry = {
                     "messages": scrubbed_msgs,
-                    "model_response": assistant_response,
+                    "model_response": scrubbed_response,
                     "rating": "thumbs_up",
                     "anonymized_id": anonymized_sid,
                     "status": "pending_curation",
@@ -261,9 +270,9 @@ async def submit_message_feedback(
                 with open(quarantine_file, "a", encoding="utf-8") as f:
                     f.write(json.dumps(quarantine_entry, ensure_ascii=False) + "\n")
                 saved_for_training = True
-                logger.info(f"Appended approved thumbs_up conversation turn {message_id} to feedback_quarantine.jsonl (PII scrubbed)")
+                logger.info("Appended approved thumbs_up conversation turn %s to feedback_quarantine.jsonl (PII scrubbed)", message_id)
         except Exception as err:
-            logger.error(f"Failed to append to feedback_quarantine.jsonl: {err}")
+            logger.error("Failed to append to feedback_quarantine.jsonl: %s", err)
 
     if saved_for_training:
         return MessageFeedbackResponse(
