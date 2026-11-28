@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, status, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Depends, Query, status, BackgroundTasks
 from typing import List
 import os
 import json
@@ -23,7 +23,7 @@ from app.agent.orchestrator import VIGBOTOrchestrator
 router = APIRouter(prefix="/conversations", tags=["Conversations & Helpdesk Chat"])
 
 @router.post("", response_model=ConversationResponse)
-async def create_conversation(
+def create_conversation(
     req: ConversationCreate,
     current_student: dict = Depends(get_current_student)
 ):
@@ -32,13 +32,17 @@ async def create_conversation(
     return ConversationResponse(**new_conv)
 
 @router.get("", response_model=List[ConversationResponse])
-async def list_my_conversations(current_student: dict = Depends(get_current_student)):
+def list_my_conversations(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_student: dict = Depends(get_current_student),
+):
     session = DatabaseSession(student_id=current_student["student_id"], user_id=current_student["user_id"])
-    convs = DataRepository.list_conversations(session)
+    convs = DataRepository.list_conversations(session, limit=limit, offset=offset)
     return [ConversationResponse(**c) for c in convs]
 
 @router.get("/{conversation_id}", response_model=ConversationDetailResponse)
-async def get_conversation(
+def get_conversation(
     conversation_id: str,
     current_student: dict = Depends(get_current_student)
 ):
@@ -55,7 +59,7 @@ async def get_conversation(
     )
 
 @router.post("/{conversation_id}/messages", response_model=MessageResponse)
-async def send_message(
+def send_message(
     conversation_id: str,
     msg: MessageCreate,
     current_student: dict = Depends(get_current_student)
@@ -103,7 +107,7 @@ async def send_message(
     return MessageResponse(**agent_response)
 
 @router.post("/{conversation_id}/messages/{message_id}/feedback", response_model=MessageFeedbackResponse)
-async def submit_message_feedback(
+def submit_message_feedback(
     conversation_id: str,
     message_id: str,
     fb: MessageFeedbackCreate,

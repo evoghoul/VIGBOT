@@ -96,25 +96,30 @@ def _execute_insert_and_commit(query: str, params: tuple = ()) -> List[Dict[str,
 # Lost & Found Endpoints
 # -------------------------------------------------------------
 @router.get("/lost-and-found")
-async def get_lost_and_found(filter_type: str = Query("all", pattern="^(all|lost|found)$")):
+def get_lost_and_found(
+    filter_type: str = Query("all", pattern="^(all|lost|found)$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     """
     Fetch open Lost & Found items from Neon PostgreSQL.
     Publicly accessible campus-wide so all students see reported items.
     """
     try:
         if filter_type in ("lost", "found"):
-            query = "SELECT * FROM lost_and_found WHERE status = 'open' AND type = ? ORDER BY date_posted DESC"
-            items = DataRepository._execute_query(query, (filter_type,))
+            query = "SELECT * FROM lost_and_found WHERE status = 'open' AND type = ? ORDER BY date_posted DESC LIMIT ? OFFSET ?"
+            items = DataRepository._execute_query(query, (filter_type, limit, offset))
         else:
-            query = "SELECT * FROM lost_and_found WHERE status = 'open' ORDER BY date_posted DESC"
-            items = DataRepository._execute_query(query)
+            query = "SELECT * FROM lost_and_found WHERE status = 'open' ORDER BY date_posted DESC LIMIT ? OFFSET ?"
+            items = DataRepository._execute_query(query, (limit, offset))
         return {"success": True, "items": items}
-    except Exception as e:
-        return {"success": False, "error": str(e), "items": []}
+    except Exception:
+        logger.exception("Failed to fetch lost and found")
+        return {"success": False, "error": "Unable to load Lost & Found items.", "items": []}
 
 
 @router.post("/lost-and-found")
-async def report_lost_and_found(
+def report_lost_and_found(
     item: LostAndFoundReport,
     current_student: Dict[str, Any] = Depends(get_current_student),
 ):
@@ -151,7 +156,7 @@ async def report_lost_and_found(
 
 
 @router.post("/lost-and-found/{item_id}/claim")
-async def claim_lost_and_found(
+def claim_lost_and_found(
     item_id: int,
     claim: LostAndFoundClaim,
     current_student: Dict[str, Any] = Depends(get_current_student),
@@ -177,12 +182,18 @@ async def claim_lost_and_found(
 # Marketplace Endpoints
 # -------------------------------------------------------------
 @router.get("/marketplace")
-async def get_marketplace():
+def get_marketplace(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     """
     Fetch all active marketplace listings from Neon PostgreSQL.
     """
     try:
-        listings = DataRepository._execute_query("SELECT * FROM marketplace_listings ORDER BY created_at DESC")
+        listings = DataRepository._execute_query(
+            "SELECT * FROM marketplace_listings ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "data": listings}
     except Exception:
         logger.exception("Failed to fetch marketplace listings")
@@ -190,7 +201,7 @@ async def get_marketplace():
 
 
 @router.post("/marketplace")
-async def create_marketplace_listing(
+def create_marketplace_listing(
     listing: MarketplaceListingCreate,
     current_student: Dict[str, Any] = Depends(get_current_student),
 ):
@@ -220,31 +231,47 @@ async def create_marketplace_listing(
 # Facilities & Bookings Endpoints
 # -------------------------------------------------------------
 @router.get("/facilities")
-async def get_facilities():
+def get_facilities(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        facilities = DataRepository._execute_query("SELECT * FROM facilities ORDER BY id ASC")
+        facilities = DataRepository._execute_query(
+            "SELECT * FROM facilities ORDER BY id ASC LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "facilities": facilities}
-    except Exception as e:
-        return {"success": False, "error": str(e), "facilities": []}
+    except Exception:
+        logger.exception("Failed to fetch facilities")
+        return {"success": False, "error": "Unable to load facilities.", "facilities": []}
 
 
 @router.get("/bookings")
-async def get_bookings(facility_id: Optional[int] = None, date: Optional[str] = None):
+def get_bookings(
+    facility_id: Optional[int] = None,
+    date: Optional[str] = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     try:
         if facility_id and date:
             bookings = DataRepository._execute_query(
-                "SELECT * FROM bookings WHERE facility_id = ? AND date = ? AND status = 'confirmed'",
-                (facility_id, date)
+                "SELECT * FROM bookings WHERE facility_id = ? AND date = ? AND status = 'confirmed' LIMIT ? OFFSET ?",
+                (facility_id, date, limit, offset)
             )
         else:
-            bookings = DataRepository._execute_query("SELECT * FROM bookings WHERE status = 'confirmed' ORDER BY date ASC")
+            bookings = DataRepository._execute_query(
+                "SELECT * FROM bookings WHERE status = 'confirmed' ORDER BY date ASC LIMIT ? OFFSET ?",
+                (limit, offset),
+            )
         return {"success": True, "bookings": bookings}
-    except Exception as e:
-        return {"success": False, "error": str(e), "bookings": []}
+    except Exception:
+        logger.exception("Failed to fetch bookings")
+        return {"success": False, "error": "Unable to load bookings.", "bookings": []}
 
 
 @router.post("/bookings")
-async def create_facility_booking(
+def create_facility_booking(
     booking: BookingCreate,
     current_student: Dict[str, Any] = Depends(get_current_student),
 ):
@@ -270,91 +297,142 @@ async def create_facility_booking(
 # Campus Polls Endpoints
 # -------------------------------------------------------------
 @router.get("/polls")
-async def get_polls():
+def get_polls(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        polls = DataRepository._execute_query("SELECT * FROM campus_polls WHERE is_active = 1 OR is_active = true ORDER BY id DESC")
+        polls = DataRepository._execute_query(
+            "SELECT * FROM campus_polls WHERE is_active = 1 OR is_active = true ORDER BY id DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "polls": polls}
-    except Exception as e:
-        return {"success": False, "error": str(e), "polls": []}
+    except Exception:
+        logger.exception("Failed to fetch polls")
+        return {"success": False, "error": "Unable to load polls.", "polls": []}
 
 
 # -------------------------------------------------------------
 # Campus Broadcasts & Alerts
 # -------------------------------------------------------------
 @router.get("/broadcasts")
-async def get_broadcasts():
+def get_broadcasts(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        broadcasts = DataRepository._execute_query("SELECT * FROM broadcast_alerts WHERE is_active = 1 OR is_active = true ORDER BY timestamp DESC")
+        broadcasts = DataRepository._execute_query(
+            "SELECT * FROM broadcast_alerts WHERE is_active = 1 OR is_active = true ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "broadcasts": broadcasts}
-    except Exception as e:
-        return {"success": False, "error": str(e), "broadcasts": []}
+    except Exception:
+        logger.exception("Failed to fetch broadcasts")
+        return {"success": False, "error": "Unable to load broadcasts.", "broadcasts": []}
 
 
 # -------------------------------------------------------------
 # Campus Locations & Transportation
 # -------------------------------------------------------------
 @router.get("/locations")
-async def get_locations():
+def get_locations(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        locations = DataRepository._execute_query("SELECT * FROM campus_locations")
+        locations = DataRepository._execute_query(
+            "SELECT * FROM campus_locations LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "locations": locations}
-    except Exception as e:
-        return {"success": False, "error": str(e), "locations": []}
+    except Exception:
+        logger.exception("Failed to fetch campus locations")
+        return {"success": False, "error": "Unable to load locations.", "locations": []}
 
 
 @router.get("/transport")
-async def get_transport():
+def get_transport(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        routes = DataRepository._execute_query("SELECT * FROM transportation_routes")
+        routes = DataRepository._execute_query(
+            "SELECT * FROM transportation_routes LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "routes": routes}
-    except Exception as e:
-        return {"success": False, "error": str(e), "routes": []}
+    except Exception:
+        logger.exception("Failed to fetch transportation routes")
+        return {"success": False, "error": "Unable to load transport routes.", "routes": []}
 
 
 # -------------------------------------------------------------
 # Wellness & Alumni
 # -------------------------------------------------------------
 @router.get("/wellness")
-async def get_wellness():
+def get_wellness(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        resources = DataRepository._execute_query("SELECT * FROM wellness_resources")
+        resources = DataRepository._execute_query(
+            "SELECT * FROM wellness_resources LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "resources": resources}
-    except Exception as e:
-        return {"success": False, "error": str(e), "resources": []}
+    except Exception:
+        logger.exception("Failed to fetch wellness resources")
+        return {"success": False, "error": "Unable to load wellness resources.", "resources": []}
 
 
 @router.get("/alumni")
-async def get_alumni():
+def get_alumni(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        mentors = DataRepository._execute_query("SELECT * FROM alumni_mentors")
+        mentors = DataRepository._execute_query(
+            "SELECT * FROM alumni_mentors LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "mentors": mentors}
-    except Exception as e:
-        return {"success": False, "error": str(e), "mentors": []}
+    except Exception:
+        logger.exception("Failed to fetch alumni mentors")
+        return {"success": False, "error": "Unable to load alumni mentors.", "mentors": []}
 
 
 @router.get("/library")
-async def get_library():
+def get_library(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     try:
-        resources = DataRepository._execute_query("SELECT * FROM library_resources")
+        resources = DataRepository._execute_query(
+            "SELECT * FROM library_resources LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
         return {"success": True, "resources": resources}
-    except Exception as e:
-        return {"success": False, "error": str(e), "resources": []}
+    except Exception:
+        logger.exception("Failed to fetch library resources")
+        return {"success": False, "error": "Unable to load library resources.", "resources": []}
 
 
 # -------------------------------------------------------------
 # Events Registration
 # -------------------------------------------------------------
 @router.get("/events")
-async def get_events(
+def get_events(
     student_id: Optional[str] = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_student: Dict[str, Any] = Depends(get_current_student),
 ):
     actor_id = _resolve_actor_roll(current_student, student_id)
     sid = current_student.get("student_id") or actor_id
     try:
         events = DataRepository._execute_query(
-            "SELECT * FROM event_registrations WHERE LOWER(student_id) IN (LOWER(?), LOWER(?))",
-            (actor_id, sid),
+            "SELECT * FROM event_registrations WHERE LOWER(student_id) IN (LOWER(?), LOWER(?)) LIMIT ? OFFSET ?",
+            (actor_id, sid, limit, offset),
         )
         return {"success": True, "events": events}
     except Exception:
@@ -363,7 +441,7 @@ async def get_events(
 
 
 @router.post("/events/register")
-async def register_event(
+def register_event(
     reg: EventRegistrationCreate,
     current_student: Dict[str, Any] = Depends(get_current_student),
 ):
@@ -384,16 +462,18 @@ async def register_event(
 # Hostel Management
 # -------------------------------------------------------------
 @router.get("/hostel")
-async def get_hostel_requests(
+def get_hostel_requests(
     student_id: Optional[str] = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_student: Dict[str, Any] = Depends(get_current_student),
 ):
     actor_id = _resolve_actor_roll(current_student, student_id)
     sid = current_student.get("student_id") or actor_id
     try:
         requests = DataRepository._execute_query(
-            "SELECT * FROM hostel_requests WHERE LOWER(student_id) IN (LOWER(?), LOWER(?)) ORDER BY created_at DESC",
-            (actor_id, sid),
+            "SELECT * FROM hostel_requests WHERE LOWER(student_id) IN (LOWER(?), LOWER(?)) ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (actor_id, sid, limit, offset),
         )
         return {"success": True, "requests": requests}
     except Exception:
@@ -402,7 +482,7 @@ async def get_hostel_requests(
 
 
 @router.post("/hostel")
-async def create_hostel_request(
+def create_hostel_request(
     req: HostelRequestCreate,
     current_student: Dict[str, Any] = Depends(get_current_student),
 ):

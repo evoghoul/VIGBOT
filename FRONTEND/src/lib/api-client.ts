@@ -74,11 +74,89 @@ export interface BackendMessageResponse {
 class VigbotApiClient {
   private token: string | null = null;
   private activeConversationId: string | null = null;
+  private wakeListeners: Set<(waking: boolean) => void> = new Set();
+  private waking = false;
 
   constructor() {
     if (typeof window !== "undefined") {
       this.token = (localStorage.getItem("vigbot_token") || localStorage.getItem("agent65_token"));
       this.activeConversationId = (localStorage.getItem("vigbot_conv_id") || localStorage.getItem("agent65_conv_id"));
+    }
+  }
+
+  subscribeServerWake(listener: (waking: boolean) => void): () => void {
+    this.wakeListeners.add(listener);
+    listener(this.waking);
+    return () => {
+      this.wakeListeners.delete(listener);
+    };
+  }
+
+  private setServerWaking(state: boolean) {
+    if (this.waking === state) return;
+    this.waking = state;
+    this.wakeListeners.forEach((cb) => {
+      try {
+        cb(state);
+      } catch {
+        // ignore listener errors
+      }
+    });
+  }
+
+  private async fetchWithRetry(
+    url: string,
+    init: RequestInit = {},
+    opts: { retries?: number; initialTimeoutMs?: number; retryTimeoutMs?: number } = {}
+  ): Promise<Response> {
+    const retries = opts.retries ?? 2;
+    const initialTimeoutMs = opts.initialTimeoutMs ?? 8000;
+    const retryTimeoutMs = opts.retryTimeoutMs ?? 25000;
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const timeoutMs = attempt === 0 ? initialTimeoutMs : retryTimeoutMs;
+      const slowWakeTimer =
+        attempt === 0 && typeof window !== "undefined"
+          ? window.setTimeout(() => this.setServerWaking(true), 3000)
+          : undefined;
+      try {
+        const resp = await fetch(url, {
+          ...init,
+          signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+        });
+        if (slowWakeTimer) clearTimeout(slowWakeTimer);
+        if (resp.status >= 502 && resp.status <= 504 && attempt < retries) {
+          this.setServerWaking(true);
+          await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+          continue;
+        }
+        this.setServerWaking(false);
+        return resp;
+      } catch (err) {
+        if (slowWakeTimer) clearTimeout(slowWakeTimer);
+        lastError = err;
+        if (attempt < retries) {
+          this.setServerWaking(true);
+          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          continue;
+        }
+      }
+    }
+    this.setServerWaking(false);
+    throw lastError instanceof Error ? lastError : new Error("Request failed");
+  }
+
+  async warmUp(): Promise<boolean> {
+    try {
+      const resp = await this.fetchWithRetry(
+        `${BACKEND_BASE_URL}/health`,
+        { method: "GET" },
+        { retries: 1, initialTimeoutMs: 6000, retryTimeoutMs: 25000 }
+      );
+      return resp.ok;
+    } catch {
+      return false;
     }
   }
 
@@ -102,12 +180,15 @@ class VigbotApiClient {
 
   async login(username: string, password: string): Promise<BackendTokenResponse | null> {
     try {
-      const resp = await fetch(`${BACKEND_BASE_URL}/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
-        signal: AbortSignal.timeout(4000),
-      });
+      const resp = await this.fetchWithRetry(
+        `${BACKEND_BASE_URL}/auth/login`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        },
+        { retries: 2, initialTimeoutMs: 10000, retryTimeoutMs: 25000 }
+      );
       if (!resp.ok) {
         const errJson = await resp.json().catch(() => null);
         const detail = errJson?.detail || "Invalid credentials.";
@@ -124,7 +205,7 @@ class VigbotApiClient {
       }
       return data;
     } catch (e: unknown) {
-      if (e instanceof Error && e.message && !e.message.includes("fetch") && !e.message.includes("timeout")) {
+      if (e instanceof Error && e.message && !e.message.includes("fetch") && !e.message.includes("timeout") && e.name !== "TimeoutError" && e.name !== "AbortError") {
         throw e;
       }
       console.warn("Backend unavailable during login, falling back to local mode:", e);
@@ -137,12 +218,15 @@ class VigbotApiClient {
     const refreshToken = localStorage.getItem("vigbot_refresh_token");
     if (!refreshToken) return null;
     try {
-      const resp = await fetch(`${BACKEND_BASE_URL}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-        signal: AbortSignal.timeout(4000),
-      });
+      const resp = await this.fetchWithRetry(
+        `${BACKEND_BASE_URL}/auth/refresh`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        },
+        { retries: 1, initialTimeoutMs: 6000, retryTimeoutMs: 15000 }
+      );
       if (!resp.ok) {
         this.clearLocalSession();
         return null;
@@ -196,22 +280,20 @@ class VigbotApiClient {
     let token = await this.ensureAuthenticated();
     if (!token) return null;
     try {
-      let resp = await fetch(`${BACKEND_BASE_URL}/me`, {
-        headers: {
-          Authorization: `Bearer ${token}`
-        },
-        signal: AbortSignal.timeout(2500),
-      });
+      let resp = await this.fetchWithRetry(
+        `${BACKEND_BASE_URL}/me`,
+        { headers: { Authorization: `Bearer ${token}` } },
+        { retries: 1, initialTimeoutMs: 7000, retryTimeoutMs: 25000 }
+      );
       if (resp.status === 401) {
         this.token = null;
         token = await this.refreshAccessToken();
         if (token) {
-          resp = await fetch(`${BACKEND_BASE_URL}/me`, {
-            headers: {
-              Authorization: `Bearer ${token}`
-            },
-            signal: AbortSignal.timeout(2500),
-          });
+          resp = await this.fetchWithRetry(
+            `${BACKEND_BASE_URL}/me`,
+            { headers: { Authorization: `Bearer ${token}` } },
+            { retries: 1, initialTimeoutMs: 7000, retryTimeoutMs: 20000 }
+          );
         }
       }
       if (!resp.ok) return null;
@@ -225,22 +307,20 @@ class VigbotApiClient {
     let token = await this.ensureAuthenticated();
     if (!token) return null;
     try {
-      let resp = await fetch(`${BACKEND_BASE_URL}/student/dashboard`, {
-        headers: {
-          Authorization: `Bearer ${token}`
-        },
-        signal: AbortSignal.timeout(2500),
-      });
+      let resp = await this.fetchWithRetry(
+        `${BACKEND_BASE_URL}/student/dashboard`,
+        { headers: { Authorization: `Bearer ${token}` } },
+        { retries: 2, initialTimeoutMs: 8000, retryTimeoutMs: 25000 }
+      );
       if (resp.status === 401) {
         this.token = null;
         token = await this.refreshAccessToken();
         if (token) {
-          resp = await fetch(`${BACKEND_BASE_URL}/student/dashboard`, {
-            headers: {
-              Authorization: `Bearer ${token}`
-            },
-            signal: AbortSignal.timeout(2500),
-          });
+          resp = await this.fetchWithRetry(
+            `${BACKEND_BASE_URL}/student/dashboard`,
+            { headers: { Authorization: `Bearer ${token}` } },
+            { retries: 1, initialTimeoutMs: 8000, retryTimeoutMs: 25000 }
+          );
         }
       }
       if (!resp.ok) return null;
@@ -263,14 +343,18 @@ class VigbotApiClient {
     const token = await this.ensureAuthenticated();
     if (token) {
       try {
-        const resp = await fetch(`${BACKEND_BASE_URL}/conversations`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`
+        const resp = await this.fetchWithRetry(
+          `${BACKEND_BASE_URL}/conversations`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ title: "Helpdesk Session" }),
           },
-          body: JSON.stringify({ title: "Helpdesk Session" }),
-        });
+          { retries: 2, initialTimeoutMs: 8000, retryTimeoutMs: 25000 }
+        );
         if (resp.ok) {
           const conv = await resp.json();
           this.activeConversationId = conv.conversation_id;
@@ -299,7 +383,7 @@ class VigbotApiClient {
     }
 
     try {
-      let resp = await fetch(
+      let resp = await this.fetchWithRetry(
         `${BACKEND_BASE_URL}/conversations/${convId}/messages`,
         {
           method: "POST",
@@ -307,8 +391,9 @@ class VigbotApiClient {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`
           },
-            body: JSON.stringify({ content, language, selected_model: selectedModel }),
-        }
+          body: JSON.stringify({ content, language, selected_model: selectedModel }),
+        },
+        { retries: 1, initialTimeoutMs: 12000, retryTimeoutMs: 30000 }
       );
 
       // Self-healing: if conversation expired/reset on backend (404) or access token expired (401 -> refresh)
@@ -326,7 +411,7 @@ class VigbotApiClient {
         convId = await this.getOrCreateConversation(true);
         if (convId === "local-conversation-session") return null;
 
-        resp = await fetch(
+        resp = await this.fetchWithRetry(
           `${BACKEND_BASE_URL}/conversations/${convId}/messages`,
           {
             method: "POST",
@@ -335,7 +420,8 @@ class VigbotApiClient {
               Authorization: `Bearer ${token}`
             },
             body: JSON.stringify({ content, language, selected_model: selectedModel }),
-          }
+          },
+          { retries: 1, initialTimeoutMs: 12000, retryTimeoutMs: 30000 }
         );
       }
 

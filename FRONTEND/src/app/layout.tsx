@@ -39,6 +39,7 @@ export const viewport = {
 };
 
 import { StudentProvider } from "@/context/StudentContext";
+import { ServerWarmupBanner } from "@/components/layout/ServerWarmupBanner";
 
 export default function RootLayout({
   children,
@@ -55,6 +56,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col antialiased bg-background text-foreground selection:bg-blue-100 selection:text-blue-900">
         <StudentProvider>
           {children}
+          <ServerWarmupBanner />
         </StudentProvider>
       </body>
     </html>

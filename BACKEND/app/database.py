@@ -417,11 +417,18 @@ class DataRepository:
 
     @staticmethod
     def get_faculty_directory(session: Optional[DatabaseSession] = None) -> List[Dict[str, Any]]:
-        return DataRepository._execute_query("SELECT * FROM faculty ORDER BY name ASC")
+        return get_cached_catalog(
+            "faculty_directory",
+            300.0,
+            lambda: DataRepository._execute_query("SELECT * FROM faculty ORDER BY name ASC"),
+        )
 
     @staticmethod
     def get_subject_faculty(session: DatabaseSession, subject_query: Optional[str] = None) -> List[Dict[str, Any]]:
         att = DataRepository.get_attendance(session, subject_query)
+        if not att:
+            return []
+        all_faculty = DataRepository.get_faculty_directory()
         res = []
         seen = set()
         for a in att:
@@ -430,8 +437,14 @@ class DataRepository:
                 seen.add(c_code)
                 fac_name = a.get("faculty_name", "")
                 clean_name = fac_name.split("(")[0].strip()
-                fac_row = DataRepository._execute_query("SELECT * FROM faculty WHERE LOWER(name) LIKE ? OR LOWER(name) LIKE ?", (f"%{clean_name.lower()}%", f"%{clean_name.split()[-1].lower()}%"))
-                f_info = fac_row[0] if fac_row else {}
+                clean_low = clean_name.lower()
+                last_low = clean_low.split()[-1] if clean_low.split() else ""
+                f_info: Dict[str, Any] = {}
+                for fac in all_faculty:
+                    fn_low = (fac.get("name") or "").lower()
+                    if clean_low and (clean_low in fn_low or (last_low and last_low in fn_low)):
+                        f_info = fac
+                        break
                 phone = f_info.get("phone")
                 if not phone and "(" in fac_name and any(c.isdigit() for c in fac_name):
                     phone = "+91 " + fac_name.split("(")[1].split(")")[0]
@@ -617,10 +630,15 @@ class DataRepository:
             return []
 
     @staticmethod
-    def list_conversations(session: DatabaseSession) -> List[Dict[str, Any]]:
+    def list_conversations(session: DatabaseSession, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
         if not sid:
             return []
+        if limit is not None:
+            return DataRepository._execute_query(
+                "SELECT * FROM conversations WHERE student_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                (sid, limit, max(0, offset)),
+            )
         return DataRepository._execute_query("SELECT * FROM conversations WHERE student_id = ? ORDER BY updated_at DESC", (sid,))
 
     @staticmethod
@@ -737,11 +755,16 @@ class DataRepository:
         return res[0] if res else None
 
     @staticmethod
-    def list_service_requests(session: DatabaseSession) -> List[Dict[str, Any]]:
+    def list_service_requests(session: DatabaseSession, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
         sid = DataRepository._resolve_student_id(session)
         if not sid:
             return []
-        return DataRepository._execute_query("SELECT * FROM service_requests WHERE student_id = ?", (sid,))
+        if limit is not None:
+            return DataRepository._execute_query(
+                "SELECT * FROM service_requests WHERE student_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (sid, limit, max(0, offset)),
+            )
+        return DataRepository._execute_query("SELECT * FROM service_requests WHERE student_id = ? ORDER BY created_at DESC", (sid,))
 
     @staticmethod
     def create_club_application(session: DatabaseSession, club_id: str, student_name: str) -> Dict[str, Any]:
@@ -860,17 +883,28 @@ class DataRepository:
             pass
 
     @staticmethod
-    def record_query_metric(intent_category: str, topic: str, language: str = "en", is_distress: bool = False, is_escalated: bool = False):
-        import threading
-        threading.Thread(
-            target=DataRepository._record_query_metric_sync,
-            args=(intent_category, topic, language, is_distress, is_escalated),
-            daemon=True
-        ).start()
+    def _metrics_executor():
+        # ponytail: bounded 2-worker executor for single-process analytics writes; swap to worker queue on multi-replica deploy
+        from concurrent.futures import ThreadPoolExecutor
+        if not hasattr(DataRepository, "_METRICS_POOL") or DataRepository._METRICS_POOL is None:
+            DataRepository._METRICS_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="vigbot-metrics")
+        return DataRepository._METRICS_POOL
 
     @staticmethod
-    def get_analytics_summary() -> List[Dict[str, Any]]:
-        return DataRepository._execute_query("SELECT * FROM analytics_daily")
+    def record_query_metric(intent_category: str, topic: str, language: str = "en", is_distress: bool = False, is_escalated: bool = False):
+        DataRepository._metrics_executor().submit(
+            DataRepository._record_query_metric_sync,
+            intent_category, topic, language, is_distress, is_escalated
+        )
+
+    @staticmethod
+    def get_analytics_summary(limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
+        if limit is not None:
+            return DataRepository._execute_query(
+                "SELECT * FROM analytics_daily ORDER BY stat_date DESC LIMIT ? OFFSET ?",
+                (limit, max(0, offset)),
+            )
+        return DataRepository._execute_query("SELECT * FROM analytics_daily ORDER BY stat_date DESC")
 
     @staticmethod
     def record_message_feedback(

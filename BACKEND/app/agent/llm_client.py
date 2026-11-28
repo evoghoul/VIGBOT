@@ -546,7 +546,10 @@ class LLMClient:
             if system_prompt:
                 config_kwargs["system_instruction"] = cls.redact_pii_text(system_prompt)
 
-            client = genai.Client(api_key=api_key)
+            try:
+                client = genai.Client(api_key=api_key, http_options={"timeout": 20000})
+            except TypeError:
+                client = genai.Client(api_key=api_key)
 
             if len(contents) > 1:
                 history = contents[:-1]
@@ -607,7 +610,10 @@ class LLMClient:
             "llama-3.1-8b-instant",
         ]
 
-        client = Groq(api_key=api_key)
+        try:
+            client = Groq(api_key=api_key, timeout=20.0)
+        except TypeError:
+            client = Groq(api_key=api_key)
 
         groq_messages = []
         if system_prompt:
@@ -640,7 +646,7 @@ class LLMClient:
                         logger.warning(f"Groq model {candidate_model} not found, trying next...")
                         break
                     if "429" in str(e):
-                        time.sleep(1.0)
+                        time.sleep(0.25)
                         continue
                     break
                 except Exception as e:

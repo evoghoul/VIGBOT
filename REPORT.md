@@ -201,6 +201,25 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
 
 ---
 
+## Phase 7: Performance, Concurrency & Reliability
+
+### Fixes Applied
+1. **Eliminated Event-Loop Blocking & Bounded Background Work (`BACKEND/app/api/*`, `main.py`, `database.py`)**:
+   - Converted all **49 synchronous-I/O FastAPI route handlers** from `async def` to `def` so AnyIO dispatches blocking SQL/LLM/hashing work on worker threads instead of stalling the Uvicorn event loop (`test_sync_io_routes_are_not_blocking_async_event_loop` enforces this invariant).
+   - Replaced raw per-request `threading.Thread` spawning in `DataRepository.record_query_metric` with a bounded 2-worker `ThreadPoolExecutor`.
+2. **N+1 Query Fix & External Timeouts (`database.py`, `llm_client.py`)**:
+   - Eliminated N+1 per-course `SELECT * FROM faculty` loop inside `DataRepository.get_subject_faculty`: cached `get_faculty_directory()` once (`<= 1` query, `0` on subsequent hits).
+   - Added explicit 20s timeouts to `Groq` (`timeout=20.0`) and `genai.Client` (`http_options={"timeout": 20000}`) with safe mock fallback.
+3. **Pagination on Unbounded Endpoints**:
+   - Added backward-compatible `limit` / `offset` query pagination across `/conversations`, `/service-requests`, `/analytics/daily`, `/faculty`, `/students`, and `/community/*` list endpoints while preserving exact response shapes.
+4. **Health Probe, Correlation IDs & Unified Error JSON (`main.py`, `security_middleware.py`)**:
+   - Upgraded `/health` & `/api/v1/health` with live DB readiness timing (`SELECT 1` -> `database`, `db_latency_ms`, `classifier_loaded`).
+   - Added `X-Request-ID` propagation + `CorrelationIdFilter` log formatting across requests and unified FastAPI exception handlers (`HTTP_*`, `VALIDATION_ERROR`, sanitized 500 `INTERNAL_ERROR` with zero tracebacks exposed to clients).
+5. **Frontend Render Cold-Start Resilience (`FRONTEND/src/lib/api-client.ts`, `ServerWarmupBanner.tsx`, `layout.tsx`)**:
+   - Replaced short `2.5s`/`4s` fail-fast fetch timeouts with shared `fetchWithRetry` (exponential backoff, `8–12s` initial timeout expanding to `25–30s` on cold-start 502/503/504/timeouts), added startup `/health` `warmUp()` ping, and wired non-intrusive `ServerWarmupBanner` indicator.
+
+---
+
 ## Rollback Notes
 - Branch: `fix/vigbot-hardening` is strictly additive from `dc36012`; `main` is never touched.
 - Every phase creates small single-concern commits; any phase can be rolled back cleanly via `git revert <commit-sha>` or restored via `git reset` on the feature branch.

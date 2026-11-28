@@ -42,7 +42,7 @@ class ServiceRequestAdminCreate(BaseModel):
 # 1. Nodal Officer Login
 # -------------------------------------------------------------
 @router.post("/login")
-async def admin_login(req: AdminLoginRequest, request: Request):
+def admin_login(req: AdminLoginRequest, request: Request):
     ip = request.client.host if request.client else "unknown"
     uname = req.username.strip()
     lock_key = f"admin:{ip}:{uname.lower()}"
@@ -125,7 +125,7 @@ async def admin_login(req: AdminLoginRequest, request: Request):
 # 2. Complete Services & Requests Overview for Nodal Office
 # -------------------------------------------------------------
 @protected.get("/overview")
-async def get_services_overview():
+def get_services_overview():
     """
     Returns live university service requests, grievances, club apps,
     facility bookings, lost & found, and hostel requests directly from Neon PostgreSQL.
@@ -175,7 +175,7 @@ async def get_services_overview():
 # 3. Update Status of Any Service Request
 # -------------------------------------------------------------
 @protected.patch("/service-requests/{request_id}")
-async def update_service_request_status(request_id: str, req: StatusUpdateRequest):
+def update_service_request_status(request_id: str, req: StatusUpdateRequest):
     try:
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         DataRepository._execute_insert(
@@ -186,15 +186,16 @@ async def update_service_request_status(request_id: str, req: StatusUpdateReques
             "success": True,
             "message": f"Service request {request_id} updated to {req.status.upper()}."
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to update service request: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to update service request %s", request_id)
+        return {"success": False, "error": "Failed to update service request."}
 
 
 # -------------------------------------------------------------
 # 4. Delete Any Service Request (Permanent Deletion)
 # -------------------------------------------------------------
 @protected.delete("/service-requests/{request_id}")
-async def delete_service_request(request_id: str):
+def delete_service_request(request_id: str):
     try:
         DataRepository._execute_insert(
             "DELETE FROM service_requests WHERE service_request_id = ? OR request_no = ?",
@@ -204,15 +205,16 @@ async def delete_service_request(request_id: str):
             "success": True,
             "message": f"Service request {request_id} deleted successfully."
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to delete service request: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to delete service request %s", request_id)
+        return {"success": False, "error": "Failed to delete service request."}
 
 
 # -------------------------------------------------------------
 # 5. Generic Ticket Status Update (Grievance, Club, Booking, Lost & Found, Hostel)
 # -------------------------------------------------------------
 @protected.patch("/tickets/{ticket_type}/{ticket_id}")
-async def update_generic_ticket_status(ticket_type: str, ticket_id: str, req: StatusUpdateRequest):
+def update_generic_ticket_status(ticket_type: str, ticket_id: str, req: StatusUpdateRequest):
     try:
         tt = ticket_type.lower()
         if tt == "grievance":
@@ -247,15 +249,16 @@ async def update_generic_ticket_status(ticket_type: str, ticket_id: str, req: St
             "success": True,
             "message": f"{ticket_type.capitalize()} {ticket_id} status updated to {req.status}."
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to update ticket: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to update ticket %s/%s", ticket_type, ticket_id)
+        return {"success": False, "error": "Failed to update ticket."}
 
 
 # -------------------------------------------------------------
 # 6. Generic Ticket Deletion (Grievance, Club, Booking, Lost & Found, Hostel)
 # -------------------------------------------------------------
 @protected.delete("/tickets/{ticket_type}/{ticket_id}")
-async def delete_generic_ticket(ticket_type: str, ticket_id: str):
+def delete_generic_ticket(ticket_type: str, ticket_id: str):
     try:
         tt = ticket_type.lower()
         if tt == "grievance":
@@ -295,8 +298,9 @@ async def delete_generic_ticket(ticket_type: str, ticket_id: str):
             "success": True,
             "message": f"{ticket_type.capitalize()} {ticket_id} deleted permanently."
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to delete ticket: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to delete ticket %s/%s", ticket_type, ticket_id)
+        return {"success": False, "error": "Failed to delete ticket."}
 
 
 
@@ -314,7 +318,7 @@ class GeminiConfigRequest(BaseModel):
 
 
 @protected.get("/remediations")
-async def get_cognitive_remediations():
+def get_cognitive_remediations():
     """
     Retrieves all disliked queries, Gemini audit diagnoses, and instructed
     remediation rules pushed to Neon DB for Nodal Officer surveillance.
@@ -352,7 +356,7 @@ class ProvideOfficialDataRequest(BaseModel):
 
 
 @protected.post("/remediations/{remediation_id}/provide-data")
-async def provide_remediation_official_data(remediation_id: str, req: ProvideOfficialDataRequest):
+def provide_remediation_official_data(remediation_id: str, req: ProvideOfficialDataRequest):
     """
     Submits verified institutional facts from the Nodal Officer for a query where facts were missing in DB.
     Grounds the AI with 100% real human-verified information and activates the rule in Neon DB.
@@ -376,7 +380,7 @@ async def provide_remediation_official_data(remediation_id: str, req: ProvideOff
 
 
 @protected.patch("/remediations/{remediation_id}/status")
-async def update_remediation_status(remediation_id: str, req: RemediationStatusRequest):
+def update_remediation_status(remediation_id: str, req: RemediationStatusRequest):
     """Updates a learned remediation status (e.g. ACTIVE, INACTIVE, PENDING_APPROVAL, REJECTED)."""
     try:
         success = DataRepository.update_remediation_status(remediation_id, req.status)
@@ -397,7 +401,7 @@ async def update_remediation_status(remediation_id: str, req: RemediationStatusR
 
 
 @protected.delete("/remediations/{remediation_id}")
-async def delete_remediation_rule(remediation_id: str):
+def delete_remediation_rule(remediation_id: str):
     """Deletes a learned remediation rule permanently from Neon DB."""
     try:
         success = DataRepository.delete_remediation(remediation_id)
@@ -416,7 +420,7 @@ async def delete_remediation_rule(remediation_id: str):
 # 8. Gemini API Quota, Live Telemetry & Dynamic Key Switcher
 # -------------------------------------------------------------
 @protected.get("/gemini/status")
-async def get_gemini_status():
+def get_gemini_status():
     """
     Returns live Gemini API operational status, key masking, model details,
     and remaining Free Tier quota (15 RPM / 1,500 RPD).
@@ -457,12 +461,13 @@ async def get_gemini_status():
             ],
             "quota": usage
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to fetch Gemini status: {str(e)}"}
+    except Exception:
+        logger.exception("Failed to fetch Gemini status")
+        return {"success": False, "error": "Failed to fetch Gemini status."}
 
 
 @protected.post("/gemini/config")
-async def update_gemini_config(req: GeminiConfigRequest):
+def update_gemini_config(req: GeminiConfigRequest):
     """
     Switches or updates the Gemini API key, active model, or enablement status.
     Strictly verifies the key against Google Gemini API before saving to Neon DB.
@@ -534,7 +539,7 @@ async def update_gemini_config(req: GeminiConfigRequest):
 
 
 @protected.post("/gemini/ping")
-async def ping_gemini_connection():
+def ping_gemini_connection():
     """Pings Google Gemini API to test current key latency and quota health."""
     import urllib.request
     import urllib.error

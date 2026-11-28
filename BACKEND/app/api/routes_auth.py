@@ -27,7 +27,7 @@ def _client_key(request: Request, username: str) -> str:
 
 
 @router.post("/login", response_model=Token)
-async def login(req: LoginRequest, request: Request):
+def login(req: LoginRequest, request: Request):
     key = _client_key(request, req.username)
     retry_after = check_login_lockout(key)
     if retry_after:
@@ -90,7 +90,7 @@ async def login(req: LoginRequest, request: Request):
 
 
 @router.post("/refresh", response_model=Token)
-async def refresh_access_token(req: RefreshTokenRequest):
+def refresh_access_token(req: RefreshTokenRequest):
     payload = decode_token(req.refresh_token, expected_type="refresh")
     student_id = payload.get("student_id")
     if not student_id:
@@ -122,7 +122,7 @@ async def refresh_access_token(req: RefreshTokenRequest):
 
 
 @router.post("/logout")
-async def logout(
+def logout(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_bearer),
     body: Optional[RefreshTokenRequest] = None,
 ):
@@ -134,7 +134,7 @@ async def logout(
 
 
 @router.get("/me", response_model=StudentProfile)
-async def get_my_profile(current_student: dict = Depends(get_current_student)):
+def get_my_profile(current_student: dict = Depends(get_current_student)):
     session = DatabaseSession(student_id=current_student["student_id"], user_id=current_student["user_id"])
     profile = DataRepository.get_student_profile(session)
     if not profile:
