@@ -1,15 +1,27 @@
 import datetime
+import logging
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from app.config import settings
 from app.database import DataRepository, get_db_connection
+from app.security import (
+    verify_password,
+    create_admin_token,
+    get_current_admin,
+    check_login_lockout,
+    record_login_failure,
+    clear_login_failures,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Nodal Office & Administration"])
+protected = APIRouter(dependencies=[Depends(get_current_admin)])
 
 
 class AdminLoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(..., min_length=2, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class StatusUpdateRequest(BaseModel):
@@ -30,39 +42,89 @@ class ServiceRequestAdminCreate(BaseModel):
 # 1. Nodal Officer Login
 # -------------------------------------------------------------
 @router.post("/login")
-async def admin_login(req: AdminLoginRequest):
+async def admin_login(req: AdminLoginRequest, request: Request):
+    ip = request.client.host if request.client else "unknown"
+    uname = req.username.strip()
+    lock_key = f"admin:{ip}:{uname.lower()}"
+    retry_after = check_login_lockout(lock_key)
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     try:
         admins = DataRepository._execute_query(
-            "SELECT id, username, name, role FROM admins WHERE username = ? AND password_hash = ?",
-            (req.username.strip(), req.password.strip())
+            "SELECT id, username, name, role, password_hash FROM admins WHERE username = ? LIMIT 1",
+            (uname,),
         )
+        matched_admin = None
         if admins:
-            return {
-                "success": True,
-                "token": f"nodal-token-{admins[0]['id']}",
-                "admin": admins[0]
-            }
-        # Fallback for default credential check
-        if req.username.strip() == "admin" and req.password.strip() == "admin123":
-            return {
-                "success": True,
-                "token": "nodal-token-ADM001",
-                "admin": {
-                    "id": "ADM001",
-                    "username": "admin",
+            row = admins[0]
+            stored_hash = row.get("password_hash") or ""
+            is_hashed = stored_hash.startswith(("$2a$", "$2b$", "$2y$"))
+            if is_hashed and verify_password(req.password, stored_hash):
+                matched_admin = row
+            elif not is_hashed and not settings.IS_PRODUCTION and req.password == stored_hash:
+                matched_admin = row
+
+        # Optional env-configured production admin hash
+        if not matched_admin and settings.ADMIN_PASSWORD_HASH and uname == settings.ADMIN_USERNAME:
+            if verify_password(req.password, settings.ADMIN_PASSWORD_HASH):
+                matched_admin = {
+                    "id": "ADM_ENV",
+                    "username": uname,
                     "name": "Nodal Officer",
-                    "role": "Chief Nodal Officer"
+                    "role": "Admin",
                 }
+
+        # Development-only default fallback (never permitted when ENVIRONMENT=production)
+        if not matched_admin and not settings.IS_PRODUCTION and uname == "admin" and req.password.strip() == "admin123":
+            matched_admin = {
+                "id": "ADM001",
+                "username": "admin",
+                "name": "Nodal Officer",
+                "role": "Chief Nodal Officer",
             }
-        return {"success": False, "error": "Invalid administrative credentials."}
-    except Exception as e:
-        return {"success": False, "error": f"Database error: {str(e)}"}
+
+        if not matched_admin:
+            record_login_failure(lock_key)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid administrative credentials.",
+            )
+
+        clear_login_failures(lock_key)
+        admin_public = {
+            "id": matched_admin["id"],
+            "username": matched_admin["username"],
+            "name": matched_admin["name"],
+            "role": matched_admin["role"],
+        }
+        token = create_admin_token({
+            "sub": matched_admin["username"],
+            "admin_id": matched_admin["id"],
+            "name": matched_admin["name"],
+            "display_role": matched_admin["role"],
+        })
+        return {
+            "success": True,
+            "token": token,
+            "token_type": "bearer",
+            "admin": admin_public,
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Admin login encountered an unexpected error")
+        raise HTTPException(status_code=500, detail="Authentication service unavailable.")
 
 
 # -------------------------------------------------------------
 # 2. Complete Services & Requests Overview for Nodal Office
 # -------------------------------------------------------------
-@router.get("/overview")
+@protected.get("/overview")
 async def get_services_overview():
     """
     Returns live university service requests, grievances, club apps,
@@ -112,7 +174,7 @@ async def get_services_overview():
 # -------------------------------------------------------------
 # 3. Update Status of Any Service Request
 # -------------------------------------------------------------
-@router.patch("/service-requests/{request_id}")
+@protected.patch("/service-requests/{request_id}")
 async def update_service_request_status(request_id: str, req: StatusUpdateRequest):
     try:
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -131,7 +193,7 @@ async def update_service_request_status(request_id: str, req: StatusUpdateReques
 # -------------------------------------------------------------
 # 4. Delete Any Service Request (Permanent Deletion)
 # -------------------------------------------------------------
-@router.delete("/service-requests/{request_id}")
+@protected.delete("/service-requests/{request_id}")
 async def delete_service_request(request_id: str):
     try:
         DataRepository._execute_insert(
@@ -149,7 +211,7 @@ async def delete_service_request(request_id: str):
 # -------------------------------------------------------------
 # 5. Generic Ticket Status Update (Grievance, Club, Booking, Lost & Found, Hostel)
 # -------------------------------------------------------------
-@router.patch("/tickets/{ticket_type}/{ticket_id}")
+@protected.patch("/tickets/{ticket_type}/{ticket_id}")
 async def update_generic_ticket_status(ticket_type: str, ticket_id: str, req: StatusUpdateRequest):
     try:
         tt = ticket_type.lower()
@@ -192,7 +254,7 @@ async def update_generic_ticket_status(ticket_type: str, ticket_id: str, req: St
 # -------------------------------------------------------------
 # 6. Generic Ticket Deletion (Grievance, Club, Booking, Lost & Found, Hostel)
 # -------------------------------------------------------------
-@router.delete("/tickets/{ticket_type}/{ticket_id}")
+@protected.delete("/tickets/{ticket_type}/{ticket_id}")
 async def delete_generic_ticket(ticket_type: str, ticket_id: str):
     try:
         tt = ticket_type.lower()
@@ -251,7 +313,7 @@ class GeminiConfigRequest(BaseModel):
     model: Optional[str] = None
 
 
-@router.get("/remediations")
+@protected.get("/remediations")
 async def get_cognitive_remediations():
     """
     Retrieves all disliked queries, Gemini audit diagnoses, and instructed
@@ -287,7 +349,7 @@ class ProvideOfficialDataRequest(BaseModel):
     official_information: str
 
 
-@router.post("/remediations/{remediation_id}/provide-data")
+@protected.post("/remediations/{remediation_id}/provide-data")
 async def provide_remediation_official_data(remediation_id: str, req: ProvideOfficialDataRequest):
     """
     Submits verified institutional facts from the Nodal Officer for a query where facts were missing in DB.
@@ -309,7 +371,7 @@ async def provide_remediation_official_data(remediation_id: str, req: ProvideOff
         return {"success": False, "error": f"Failed to record official information: {str(e)}"}
 
 
-@router.patch("/remediations/{remediation_id}/status")
+@protected.patch("/remediations/{remediation_id}/status")
 async def update_remediation_status(remediation_id: str, req: RemediationStatusRequest):
     """Toggles a learned remediation between ACTIVE and INACTIVE."""
     try:
@@ -326,7 +388,7 @@ async def update_remediation_status(remediation_id: str, req: RemediationStatusR
         return {"success": False, "error": f"Failed to update remediation status: {str(e)}"}
 
 
-@router.delete("/remediations/{remediation_id}")
+@protected.delete("/remediations/{remediation_id}")
 async def delete_remediation_rule(remediation_id: str):
     """Deletes a learned remediation rule permanently from Neon DB."""
     try:
@@ -345,7 +407,7 @@ async def delete_remediation_rule(remediation_id: str):
 # -------------------------------------------------------------
 # 8. Gemini API Quota, Live Telemetry & Dynamic Key Switcher
 # -------------------------------------------------------------
-@router.get("/gemini/status")
+@protected.get("/gemini/status")
 async def get_gemini_status():
     """
     Returns live Gemini API operational status, key masking, model details,
@@ -391,7 +453,7 @@ async def get_gemini_status():
         return {"success": False, "error": f"Failed to fetch Gemini status: {str(e)}"}
 
 
-@router.post("/gemini/config")
+@protected.post("/gemini/config")
 async def update_gemini_config(req: GeminiConfigRequest):
     """
     Switches or updates the Gemini API key, active model, or enablement status.
@@ -400,26 +462,28 @@ async def update_gemini_config(req: GeminiConfigRequest):
     import urllib.request
     import urllib.error
     import time
-    from app.config import settings
     import os
 
     try:
         t0 = time.time()
 
-        # If a new API key was submitted, test and validate with Google first
+        # If a new API key was submitted, validate via x-goog-api-key header (never URL query params)
         if req.api_key is not None:
             clean_key = req.api_key.strip()
             if clean_key:
-                test_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={clean_key}"
+                test_url = "https://generativelanguage.googleapis.com/v1beta/models"
                 try:
-                    req_obj = urllib.request.Request(test_url, headers={"User-Agent": "VIGBOT-Admin/1.0"})
+                    req_obj = urllib.request.Request(
+                        test_url,
+                        headers={"User-Agent": "VIGBOT-Admin/1.0", "x-goog-api-key": clean_key},
+                    )
                     with urllib.request.urlopen(req_obj, timeout=12) as resp:
                         latency = int((time.time() - t0) * 1000)
                         DataRepository.log_gemini_call(
                             endpoint="key_verification",
                             model="models_list",
                             status_code=200,
-                            latency_ms=latency
+                            latency_ms=latency,
                         )
                 except urllib.error.HTTPError as he:
                     latency = int((time.time() - t0) * 1000)
@@ -427,30 +491,16 @@ async def update_gemini_config(req: GeminiConfigRequest):
                         endpoint="key_verification",
                         model="models_list",
                         status_code=he.code,
-                        latency_ms=latency
+                        latency_ms=latency,
                     )
                     if he.code in (400, 403):
-                        return {
-                            "success": False,
-                            "error": f"Authentication Failed (HTTP {he.code}): The provided Gemini API Key is invalid or rejected by Google."
-                        }
-                    elif he.code == 429:
-                        return {
-                            "success": False,
-                            "error": "Rate Limit Exceeded (HTTP 429): Google reports quota exhausted for this API key."
-                        }
-                    else:
-                        return {
-                            "success": False,
-                            "error": f"Google Gemini API error: {he.reason} (HTTP {he.code})"
-                        }
-                except Exception as e:
-                    return {
-                        "success": False,
-                        "error": f"Unable to reach Google Gemini API: {str(e)}"
-                    }
+                        return {"success": False, "error": "Authentication failed: Gemini rejected the supplied API key."}
+                    if he.code == 429:
+                        return {"success": False, "error": "Rate limit exceeded (HTTP 429) on supplied Gemini key."}
+                    return {"success": False, "error": f"Google Gemini API error (HTTP {he.code})."}
+                except Exception:
+                    return {"success": False, "error": "Unable to reach Google Gemini API."}
 
-                # Persist validated key in Neon DB system_settings
                 DataRepository.set_system_setting("GEMINI_API_KEY", clean_key)
                 settings.GEMINI_API_KEY = clean_key
                 os.environ["GEMINI_API_KEY"] = clean_key
@@ -464,38 +514,18 @@ async def update_gemini_config(req: GeminiConfigRequest):
             DataRepository.set_system_setting("GEMINI_MODEL", clean_model)
             settings.GEMINI_MODEL = clean_model
 
-        # Update local .env if writable
-        try:
-            env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
-            if os.path.exists(env_path):
-                with open(env_path, "r", encoding="utf-8") as f:
-                    lines = f.readlines()
-                new_lines = []
-                for l in lines:
-                    if req.api_key and l.startswith("GEMINI_API_KEY="):
-                        new_lines.append(f"GEMINI_API_KEY={req.api_key.strip()}\n")
-                    elif req.enable_gemini is not None and l.startswith("ENABLE_GEMINI="):
-                        new_lines.append(f"ENABLE_GEMINI={'true' if req.enable_gemini else 'false'}\n")
-                    elif req.model and l.startswith("GEMINI_MODEL="):
-                        new_lines.append(f"GEMINI_MODEL={req.model.strip()}\n")
-                    else:
-                        new_lines.append(l)
-                with open(env_path, "w", encoding="utf-8") as f:
-                    f.writelines(new_lines)
-        except Exception:
-            pass
-
         return {
             "success": True,
             "message": "Gemini configuration verified and updated successfully.",
             "enable_gemini": getattr(settings, "ENABLE_GEMINI", False),
-            "active_model": getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash")
+            "active_model": getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash"),
         }
-    except Exception as e:
-        return {"success": False, "error": f"Configuration update failed: {str(e)}"}
+    except Exception:
+        logger.exception("Gemini configuration update failed")
+        return {"success": False, "error": "Configuration update failed."}
 
 
-@router.post("/gemini/ping")
+@protected.post("/gemini/ping")
 async def ping_gemini_connection():
     """Pings Google Gemini API to test current key latency and quota health."""
     import urllib.request
@@ -507,27 +537,30 @@ async def ping_gemini_connection():
     if not key:
         return {
             "success": False,
-            "error": "No Gemini API Key is configured. Please enter and save an API key."
+            "error": "No Gemini API Key is configured. Please enter and save an API key.",
         }
 
     t0 = time.time()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
     try:
-        req_obj = urllib.request.Request(url, headers={"User-Agent": "VIGBOT-Admin/1.0"})
+        req_obj = urllib.request.Request(
+            url,
+            headers={"User-Agent": "VIGBOT-Admin/1.0", "x-goog-api-key": key},
+        )
         with urllib.request.urlopen(req_obj, timeout=10) as resp:
             latency = int((time.time() - t0) * 1000)
             DataRepository.log_gemini_call(
                 endpoint="ping",
                 model="models_list",
                 status_code=200,
-                latency_ms=latency
+                latency_ms=latency,
             )
             return {
                 "success": True,
                 "status": "Operational",
                 "status_code": 200,
                 "latency_ms": latency,
-                "message": f"Successfully connected to Google Gemini API in {latency}ms."
+                "message": f"Successfully connected to Google Gemini API in {latency}ms.",
             }
     except urllib.error.HTTPError as he:
         latency = int((time.time() - t0) * 1000)
@@ -536,7 +569,11 @@ async def ping_gemini_connection():
             "success": False,
             "status_code": he.code,
             "latency_ms": latency,
-            "error": f"Gemini API returned HTTP {he.code}: {he.reason}"
+            "error": f"Gemini API returned HTTP {he.code}.",
         }
-    except Exception as e:
-        return {"success": False, "error": f"Failed to reach Gemini: {str(e)}"}
+    except Exception:
+        logger.exception("Gemini ping failed")
+        return {"success": False, "error": "Failed to reach Gemini API."}
+
+
+router.include_router(protected)

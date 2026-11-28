@@ -8,7 +8,7 @@ from typing import List, Dict, Any, Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
-from app.config import settings
+from app.config import Settings, settings
 from app.api import (
     auth_router,
     conversations_router,
@@ -18,19 +18,24 @@ from app.api import (
     admin_router
 )
 
-app = FastAPI(
-    title=settings.APP_NAME,
-    version=settings.APP_VERSION,
-    description=(
-        "Backend service for **VIGBOT**.\n\n"
-        "Provides authenticated, row-level secured access to student profiles, attendance, "
-        "timetable, marks, examination schedules, fee demands, institutional policies, "
-        "and administrative service requests with mid-conversation distress routing to Emergency Counseling."
-    ),
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/api/v1/openapi.json"
-)
+def create_app(cfg: Settings = settings) -> FastAPI:
+    application = FastAPI(
+        title=cfg.APP_NAME,
+        version=cfg.APP_VERSION,
+        description=(
+            "Backend service for **VIGBOT**.\n\n"
+            "Provides authenticated, row-level secured access to student profiles, attendance, "
+            "timetable, marks, examination schedules, fee demands, institutional policies, "
+            "and administrative service requests with mid-conversation distress routing to Emergency Counseling."
+        ),
+        docs_url=None if cfg.IS_PRODUCTION else "/docs",
+        redoc_url=None if cfg.IS_PRODUCTION else "/redoc",
+        openapi_url=None if cfg.IS_PRODUCTION else "/api/v1/openapi.json"
+    )
+    return application
+
+
+app = create_app(settings)
 
 @app.on_event("startup")
 async def on_startup():
@@ -49,14 +54,18 @@ async def on_startup():
         logging.getLogger(__name__).warning(f"Pool/cache pre-warming notice: {e}")
 
 
-# CORS configuration
+from app.middleware.security_middleware import SecurityMiddleware
+
+# Security headers, rate limits & body-size guard
+app.add_middleware(SecurityMiddleware)
+
+# CORS configuration (exact explicit origins only; never allow wildcard subdomains with credentials)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.FRONTEND_ORIGINS,
-    allow_origin_regex=r"https://.*\.vercel\.app|https://.*\.onrender\.com",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Register versioned routers
@@ -69,7 +78,7 @@ app.include_router(admin_router, prefix=settings.API_V1_PREFIX)
 
 from app.models.schemas import StudentProfile
 from app.database import DataRepository, DatabaseSession
-from app.security import get_current_student
+from app.security import get_current_student, get_current_admin
 from fastapi import Depends, HTTPException
 
 @app.get("/api/v1/me", response_model=StudentProfile, tags=["Authentication"])
@@ -123,23 +132,16 @@ async def list_faculty_directory():
     return DataRepository.get_faculty_directory()
 
 @app.get("/api/v1/students", tags=["Student"])
-async def list_students():
-    from app.database import STUDENTS_DB
-    return [
-        {
-            "roll_no": s["roll_no"],
-            "full_name": s["full_name"],
-            "cgpa": s["cgpa"],
-            "overall_attendance_pct": s["overall_attendance_pct"],
-            "backlog_count": s["backlog_count"],
-            "fee_outstanding": s["fee_outstanding"],
-            "status": s["status"]
-        }
-        for s in STUDENTS_DB.values()
-    ]
+async def list_students(current_admin: dict = Depends(get_current_admin)):
+    rows = DataRepository._execute_query(
+        "SELECT roll_no, full_name, cgpa, overall_attendance_pct, backlog_count, fee_outstanding, status FROM students"
+    )
+    return rows
 
 @app.get("/", include_in_schema=False)
 async def root():
+    if settings.IS_PRODUCTION:
+        return {"service": settings.APP_NAME, "status": "ok"}
     return RedirectResponse(url="/docs")
 
 @app.get("/health", tags=["Health"])

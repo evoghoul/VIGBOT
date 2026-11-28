@@ -4,8 +4,11 @@ from datetime import datetime, date
 
 # ---------------- Auth Schemas ----------------
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(..., min_length=2, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=10, max_length=2048)
 
 class Token(BaseModel):
     access_token: str
@@ -15,6 +18,7 @@ class Token(BaseModel):
     roll_no: str
     full_name: str
     programme_code: str
+    refresh_token: Optional[str] = None
 
 class TokenData(BaseModel):
     user_id: Optional[str] = None
@@ -109,9 +113,9 @@ class StructuredCard(BaseModel):
 
 # ---------------- Chat & Message Schemas ----------------
 class MessageCreate(BaseModel):
-    content: str
-    language: Optional[str] = "en"
-    selected_model: Optional[str] = "8B"
+    content: str = Field(..., min_length=1, max_length=4000)
+    language: Optional[str] = Field("en", max_length=16)
+    selected_model: Optional[str] = Field("8B", max_length=64)
 
 class Citation(BaseModel):
     title: str
@@ -139,7 +143,7 @@ class MessageResponse(BaseModel):
     created_at: datetime
 
 class ConversationCreate(BaseModel):
-    title: Optional[str] = "New Conversation"
+    title: Optional[str] = Field("New Conversation", max_length=200)
 
 class ConversationResponse(BaseModel):
     conversation_id: str
@@ -155,10 +159,10 @@ class ConversationDetailResponse(ConversationResponse):
 
 # ---------------- Service Request Schemas ----------------
 class ServiceRequestCreate(BaseModel):
-    category: str # 'BONAFIDE_CERTIFICATE', 'GRADE_CARD_TRANSCRIPT', 'FEE_CONCESSION', 'HOSTEL_MAINTENANCE', 'ID_CARD_REPLACEMENT', 'BUS_PASS_ENDORSEMENT', 'MENTOR_MEETING', 'GRIEVANCE', 'OTHER'
-    title: str
-    description: str
-    priority: Optional[str] = "NORMAL"
+    category: str = Field(..., min_length=2, max_length=64)
+    title: str = Field(..., min_length=2, max_length=200)
+    description: str = Field(..., min_length=2, max_length=4000)
+    priority: Optional[str] = Field("NORMAL", max_length=24)
 
 class ServiceRequestResponse(BaseModel):
     service_request_id: str
@@ -205,10 +209,10 @@ class DailyAnalyticsItem(BaseModel):
 
 # ---------------- Feedback & 8B Training Schemas ----------------
 class MessageFeedbackCreate(BaseModel):
-    rating: str  # "up" or "down"
-    comment: Optional[str] = None
+    rating: str = Field(..., pattern="^(up|down)$")  # "up" or "down"
+    comment: Optional[str] = Field(None, max_length=2000)
     messages: Optional[List[Dict[str, Any]]] = None
-    response_text: Optional[str] = None
+    response_text: Optional[str] = Field(None, max_length=10000)
 
 class MessageFeedbackResponse(BaseModel):
     status: str

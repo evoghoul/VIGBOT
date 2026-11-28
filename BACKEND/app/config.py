@@ -16,6 +16,19 @@ class Settings(BaseSettings):
     SECRET_KEY: str = os.getenv("SECRET_KEY", DEFAULT_INSECURE_SECRET)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
+    REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
+    AUTH_MAX_FAILED_ATTEMPTS: int = int(os.getenv("AUTH_MAX_FAILED_ATTEMPTS", "5"))
+    AUTH_LOCKOUT_SECONDS: int = int(os.getenv("AUTH_LOCKOUT_SECONDS", "300"))
+    CHAT_RATE_LIMIT_PER_MIN: int = int(os.getenv("CHAT_RATE_LIMIT_PER_MIN", "60"))
+    AUTH_RATE_LIMIT_PER_MIN: int = int(os.getenv("AUTH_RATE_LIMIT_PER_MIN", "20"))
+    MAX_REQUEST_BODY_BYTES: int = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))
+    MAX_CHAT_BODY_BYTES: int = int(os.getenv("MAX_CHAT_BODY_BYTES", "65536"))
+    ADMIN_USERNAME: str = os.getenv("ADMIN_USERNAME", "admin")
+    ADMIN_PASSWORD_HASH: str = os.getenv("ADMIN_PASSWORD_HASH", "")
+
+    @property
+    def IS_PRODUCTION(self) -> bool:
+        return (self.ENVIRONMENT or "").strip().lower() == "production"
 
     # Database: Default to persistent SQLite database at database/vigbot.db
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///database/vigbot.db" if os.path.exists(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "database", "vigbot.db"))) else "sqlite:///database/vigbot.db")
@@ -72,8 +85,15 @@ class Settings(BaseSettings):
     )
 
     def validate_production_security(self):
-        if self.ENVIRONMENT.lower() == "production" and (not self.SECRET_KEY or self.SECRET_KEY == DEFAULT_INSECURE_SECRET):
-            raise RuntimeError("CRITICAL SECURITY ERROR: Insecure or default SECRET_KEY cannot be used in production environment.")
+        if self.IS_PRODUCTION:
+            if not self.SECRET_KEY or self.SECRET_KEY == DEFAULT_INSECURE_SECRET or len(self.SECRET_KEY.strip()) < 32:
+                raise RuntimeError(
+                    "CRITICAL SECURITY ERROR: Production requires a strong SECRET_KEY (>= 32 chars) distinct from the default."
+                )
+            if not self.FRONTEND_ORIGINS or any(o == "*" for o in self.FRONTEND_ORIGINS):
+                raise RuntimeError(
+                    "CRITICAL SECURITY ERROR: FRONTEND_ORIGINS must specify explicit origins (not '*') in production."
+                )
 
 settings = Settings()
 settings.validate_production_security()
