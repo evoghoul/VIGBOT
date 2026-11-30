@@ -50,3 +50,17 @@ def test_docker_compose_db_name_consistent():
     assert db_match and url_match
     assert db_match.group(1) == url_match.group(1)
     assert "SECRET_KEY=production-secret-key-vigbot" not in dc
+
+
+def test_generate_deterministic_fallback_academic_query_no_name_error():
+    """Verify generate_deterministic_fallback handles academic query without NameError."""
+    res = NLUEngine.generate_deterministic_fallback(
+        session=None,
+        query="Explain binary search algorithm and time complexity",
+        active_subject="Data Structures",
+        language="en"
+    )
+    assert res is not None
+    assert isinstance(res, str)
+    assert "binary search" in res.lower() or "search" in res.lower() or "algorithm" in res.lower()
+

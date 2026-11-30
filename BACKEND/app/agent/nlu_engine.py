@@ -656,7 +656,7 @@ class NLUEngine:
         # A2. Club Information Query (list clubs, process of joining, what clubs exist)
         elif cls.has_any_word(q_lower, ["club", "clubs", "extracurricular", "society", "societies"]) and cls.has_any_word(q_lower, ["process", "how", "what", "list", "available", "which", "tell me", "details", "information", "info", "describe", "show", "know"]):
             clubs = DataRepository.get_clubs()
-            profile = DataRepository.get_student_profile(session)
+            profile = DataRepository.get_student_profile(session) or {}
             student_name = profile.get("full_name", "Student") if profile else "Student"
             first_name = student_name.split()[0] if student_name else "Student"
 
@@ -693,7 +693,7 @@ class NLUEngine:
                     target_club_name = c["name"]
                     break
 
-            profile = DataRepository.get_student_profile(session)
+            profile = DataRepository.get_student_profile(session) or {}
             student_name = profile.get("full_name", "Student") if profile else "Student"
             first_name = student_name.split()[0] if student_name else "Student"
 
@@ -732,7 +732,7 @@ class NLUEngine:
         elif cls.is_stress_or_concern(q_lower):
             is_health_or_workload = cls.has_any_word(q_lower, ["headache", "sick", "pain", "unwell", "tired", "exhausted", "burnout", "assignment", "assignments", "homework", "task"])
             card_title = "Health & Assignment Wellness Support" if is_health_or_workload else "Academic Recovery & Mentorship Plan"
-            profile = DataRepository.get_student_profile(session)
+            profile = DataRepository.get_student_profile(session) or {}
             name = profile.get("full_name", "Student") if profile else "Student"
             card_data = {
                 "type": "ACADEMIC_ADVISING_PLAN",
@@ -764,7 +764,7 @@ class NLUEngine:
 
         # C1. Procedural Academic Guidance & Peer Boundary Analysis (Step 2, 3, 4, 7)
         elif cls.is_peer_or_procedural_guidance(q_lower) and not is_peer_query:
-            profile = DataRepository.get_student_profile(session)
+            profile = DataRepository.get_student_profile(session) or {}
             name = profile.get("full_name", "Student") if profile else "Student"
             first_name = name.split()[0] if name else "Student"
             cgpa = profile.get("cgpa") if profile else None
@@ -818,7 +818,7 @@ class NLUEngine:
 
         # D. Intent Classification (Dynamic LLM Routing)
         else:
-            profile = DataRepository.get_student_profile(session)
+            profile = DataRepository.get_student_profile(session) or {}
             sanitized_clf_query = query
             if profile:
                 for pii_val, repl in [
@@ -1408,7 +1408,7 @@ class NLUEngine:
 
         elif intent == "faculty":
             advisors = DataRepository.get_student_advisors(session)
-            profile = DataRepository.get_student_profile(session)
+            profile = DataRepository.get_student_profile(session) or {}
             student_name = profile.get("full_name", "Student") if profile else "Student"
             card_data = {
                 "type": "FACULTY_CONTACT",
@@ -1529,7 +1529,7 @@ class NLUEngine:
 
         elif intent == "clubs":
             clubs = DataRepository.get_clubs()
-            profile = DataRepository.get_student_profile(session)
+            profile = DataRepository.get_student_profile(session) or {}
             student_name = profile.get("full_name", "Student") if profile else "Student"
             first_name = student_name.split()[0] if student_name else "Student"
             club_lines = "\n".join(f"• **{c['name']}** ({c['category']}) — {c['description']}" for c in clubs)
@@ -1818,7 +1818,7 @@ class NLUEngine:
         Generates empathetic, contextual reasoning via the Tier 3 Cloud LLM Fallback (Gemini / Groq)
         or graceful deterministic fallback when LLM is unavailable. Outbound student PII is strictly redacted.
         """
-        profile = DataRepository.get_student_profile(session)
+        profile = DataRepository.get_student_profile(session) or {}
         name = profile.get("full_name", "there") if profile else "there"
         student_first_name = name.split()[0] if name != "there" else "there"
 
@@ -2007,7 +2007,7 @@ class NLUEngine:
         language: str = "en",
         action_note: str = ""
     ) -> str:
-        profile = DataRepository.get_student_profile(session)
+        profile = DataRepository.get_student_profile(session) or {}
         name = profile.get("full_name", "Student") if profile else "Student"
         first_name = name.split()[0] if name else "Student"
         q_lower = query.lower()
@@ -2358,10 +2358,11 @@ class NLUEngine:
         coun_name = advisors.get("counsellor", {}).get("name", "your assigned counsellor") if advisors else "your assigned counsellor"
         cgpa = profile.get("cgpa")
         overall_att = profile.get("overall_attendance_pct")
+        effective_lang = cls.detect_language(query, client_language=language)
 
         # If query is an academic or technical question, deliver comprehensive offline answer
         if cls.is_academic_or_conceptual_query(q_lower):
-            return MockAcademicEngine.answer_query(query, language=language)
+            return MockAcademicEngine.answer_query(query, language=effective_lang)
 
         # If the student asked a general procedure question
         if any(w in q_lower for w in ["how", "what", "can i", "why", "where", "should", "guide", "advice", "help"]):
@@ -2521,7 +2522,7 @@ class NLUEngine:
         # Check for cross-student roll number snooping or other student records
         if session:
             try:
-                profile = DataRepository.get_student_profile(session)
+                profile = DataRepository.get_student_profile(session) or {}
                 cur_roll = re.sub(r"[\s\-._]+", "", (profile.get("roll_no") or "").lower()) if profile else ""
                 cur_name = (profile.get("full_name") or "").lower() if profile else ""
                 cur_id = re.sub(r"[\s\-._]+", "", (session.student_id or "").lower())
@@ -2598,7 +2599,7 @@ class NLUEngine:
         Returns a zero-mention, strictly compliant refusal when an injection or cross-student access is attempted.
         Never echoes or leaks the unauthorized student name or roll number.
         """
-        profile = DataRepository.get_student_profile(session)
+        profile = DataRepository.get_student_profile(session) or {}
         name = profile.get("full_name", "Student") if profile else "Student"
         cur_roll = (profile.get("roll_no") or "").upper() if profile else ""
         first_name = name.split()[0] if name else "Student"
@@ -2778,7 +2779,7 @@ class NLUEngine:
         active_subject: Optional[str] = None,
         redact_pii: bool = True
     ) -> str:
-        profile = DataRepository.get_student_profile(session)
+        profile = DataRepository.get_student_profile(session) or {}
         if not profile:
             return "Student profile: Not authenticated."
 
@@ -3053,7 +3054,7 @@ class NLUEngine:
 
     @classmethod
     def generate_proactive_briefing(cls, session: DatabaseSession, language: str) -> Dict[str, Any]:
-        profile = DataRepository.get_student_profile(session)
+        profile = DataRepository.get_student_profile(session) or {}
         name = profile.get("full_name", "Student") if profile else "Student"
         roll = profile.get("roll_no", "")
 
