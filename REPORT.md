@@ -255,6 +255,11 @@ Because the initial task template's Known Problems list was empty, Phase 0 condu
    - Added `PONYTAIL_DEBT.md` via `/ponytail-debt` listing all **3** intentional single-process shortcuts and their exact upgrade triggers (`0` with no trigger).
 4. **Ponytail Diff Review (`/ponytail-review`):**
    - Audited full diff across branch `fix/vigbot-hardening`: zero secrets printed/committed, zero removed public endpoints or broken JSON contracts, all 9 phases cleanly separated into focused commits.
+5. **NLU Engine Hardening (`BACKEND/app/agent/nlu_engine.py`):**
+   - Guarded all `DataRepository.get_student_profile(session)` call sites with `or {}` fallbacks so unauthenticated or missing profile sessions never raise `AttributeError: 'NoneType' object has no attribute 'get'` (e.g. during fallback `cgpa` and `overall_attendance_pct` extraction).
+   - Bound `effective_lang = cls.detect_language(query, client_language=language)` in `generate_deterministic_fallback` and passed `language=effective_lang` to `MockAcademicEngine.answer_query()`, resolving an unbound `effective_lang` `NameError` on academic queries falling back offline.
+   - Added regression test `test_generate_deterministic_fallback_academic_query_no_name_error` in `BACKEND/tests/test_phase1_bugfixes.py`.
+   - Test suite verification: `186 passed, 3 skipped, 1 deselected, 1 warning`.
 
 ---
 
